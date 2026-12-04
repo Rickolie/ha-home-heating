@@ -352,10 +352,16 @@ SECTIONS = [
             "- The COP per outside temperature for each inside temperature: warmer water lowers the COP. Learned "
             "from the days as well, estimated at 2.5 % per °C until there is enough data.\n"
             "- The History heating curve (Heat pump tab) uses the curve of the chosen inside temperature.\n\n"
-            "It is self-learning in the sense that every day adds to the history and the curves follow. Note that "
-            "it learns the water temperature that was used: with the History heating curve it mostly confirms "
-            "itself. The inside temperature makes the difference: the curves per inside temperature show which "
-            "water temperature gave which inside temperature.\n\n"
+            "Self-learning: every day adds to the history and the curves follow. With the inside temperature it "
+            "corrects itself: when the curve for 20 °C actually gives 21 °C inside, those days show it, and the "
+            "curve for 20 °C comes out lower. Without an inside temperature it only knows which water temperature "
+            "was used, not what it gave, and with the History heating curve it then mostly confirms itself. All "
+            "days count equally, so a correction takes a while.\n\n"
+            "Yearly cost (estimate): the heat delivered per day (power × COP) against the outside temperature gives "
+            "the heat loss of the house and the outside temperature where heating stops. One °C warmer inside moves "
+            "that limit up by one °C. Electricity = heat / COP for that inside temperature, over a typical year "
+            "around the average outside temperature below. Space heating only, not hot water. Rough while there "
+            "is little data.\n\n"
             "Use 'Recalculate history' on the Status tab to run it now, for example after changing these settings."
         ),
         "fields": [
@@ -369,6 +375,11 @@ SECTIONS = [
             {"key": "min_day_coverage", "type": "number", "default": 0.9, "min": 0.5, "max": 1, "step": 0.05,
              "label": "Data needed per day (fraction)",
              "help": "Part of the day the outside temperature and power must have data. 0.9 = 21.6 hours."},
+            {"key": "energy_price", "type": "number", "default": 0.30, "min": 0, "max": 2, "step": 0.01, "unit": "€/kWh",
+             "label": "Electricity price for the yearly cost", "help": "Only for the yearly cost graph above."},
+            {"key": "climate_mean_temp", "type": "number", "default": 10.5, "min": 0, "max": 20, "step": 0.5,
+             "unit": "°C", "label": "Average outside temperature of a year",
+             "help": "For the yearly cost: the Netherlands (De Bilt) 10.5 °C. Used at the next recalculation."},
         ],
     },
     {

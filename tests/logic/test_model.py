@@ -81,3 +81,33 @@ def test_tables_for_all_setpoints():
 
 def test_no_water_data_no_model():
     assert build([{"outside_temp_avg": 1, "water_target_temp_avg": None}]) is None
+
+
+def test_yearly_energy_per_inside_temperature():
+    from logic.model import climate_days
+
+    assert sum(d for _, d in climate_days(10.5)) == pytest.approx(365)
+    # heat delivered = power x COP = 0.25 kW per °C below 17 °C outside
+    rows = []
+    for i in range(40):
+        x = -8 + 22 * i / 39
+        cop = 3.5 + 0.05 * x
+        rows.append({"outside_temp_avg": x, "water_target_temp_avg": 38 - 0.6 * x, "cop_avg": cop,
+                     "power_avg": 250 * max(17 - x, 0) / cop, "inside_temp_avg": None})  # W electric
+    m = build(rows)
+    y = m["yearly"]
+    assert y["heat_loss_kw_per_degree"] == pytest.approx(0.25, abs=0.01)
+    assert y["heating_limit"] == pytest.approx(17, abs=0.3)
+    kwh = {s: y["kwh"][f"{s:.1f}"] for s in (16, 18, 20, 22)}
+    assert kwh[16] < kwh[18] < kwh[20] < kwh[22]
+    # per °C warmer inside: the heating limit (17 °C) is on average ~7 °C above the outside temperature,
+    # so +1 °C is ~14 % more heat, plus a lower COP from the warmer water: ~16 %
+    per_degree = (kwh[22] / kwh[20]) ** 0.5 - 1
+    assert 0.12 < per_degree < 0.20
+    assert 2000 < kwh[20] < 5000  # a plausible yearly heat pump use for this house
+
+
+def test_no_yearly_energy_without_power_or_cop():
+    rows = [{"outside_temp_avg": x, "water_target_temp_avg": 38 - 0.6 * x, "cop_avg": None, "power_avg": None,
+             "inside_temp_avg": None} for x in range(-5, 15)]
+    assert build(rows)["yearly"] is None

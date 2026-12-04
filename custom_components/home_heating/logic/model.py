@@ -15,11 +15,21 @@ From the days in the history:
    - learned: from days with a different water temperature at the same outside temperature
    - estimated until then: 2.5 % of the COP per °C
 
+4. Yearly energy per inside temperature (an estimate):
+   - heat loss: the heat delivered per day (power x COP) against the outside temperature is a straight
+     line that reaches 0 at the heating limit; one °C warmer inside moves the limit up by one °C
+   - electricity = heat / COP (the COP for that inside temperature)
+   - a typical year: days per outside temperature, normally distributed around the yearly average
+     (De Bilt: 10.5 °C, spread 6.5 °C)
+   Space heating only, no hot water.
+
 The result is a table per inside temperature (14 to 22 °C in steps of 0.5) with the water
 temperature, COP and power per outside temperature. The History heating curve reads it.
 """
 
 from __future__ import annotations
+
+import math
 
 SETPOINTS = [14 + 0.5 * i for i in range(17)]  # 14.0 .. 22.0
 OUTSIDE = list(range(-20, 26))  # °C
@@ -30,6 +40,7 @@ MIN_INSIDE_SPREAD = 0.4  # °C standard deviation of the inside temperature
 MIN_WATER_SPREAD = 0.5  # °C standard deviation of the water temperature, after the outside temperature
 DEFAULT_INSIDE = 20.0  # assumed inside temperature of the history without an inside sensor
 COP_DROP_ESTIMATE = 0.025  # fraction of the COP per °C warmer water
+CLIMATE_SPREAD = 6.5  # °C, standard deviation of the daily average outside temperature over a year (De Bilt)
 
 
 # ------------------------------------------------------------------------------------- least squares
@@ -140,7 +151,41 @@ def _cop_drop(days: list[dict], water: dict, cop: dict) -> tuple[float | None, i
 # ------------------------------------------------------------------------------------- model
 
 
-def build(days: list[dict]) -> dict | None:
+def climate_days(mean: float, spread: float = CLIMATE_SPREAD) -> list[tuple[int, float]]:
+    """Days per whole °C outside temperature in a typical year (365 days)."""
+    xs = range(-20, 36)
+    weights = [math.exp(-0.5 * ((x - mean) / spread) ** 2) for x in xs]
+    total = sum(weights)
+    return [(x, 365 * w / total) for x, w in zip(xs, weights, strict=True)]
+
+
+def yearly_energy(water: dict, cop: dict | None, power: dict | None, reference: float, cop_at, climate_mean: float) -> dict | None:
+    """Estimated electricity per year for space heating, per inside temperature."""
+    if cop is None or power is None:
+        return None
+    # heat delivered (kW) against the outside temperature, inside the data: heat = loss x (limit - outside)
+    lo, hi = math.ceil(water["x_min"]), math.floor(water["x_max"])
+    pts = [(x, max(value(power, x), 0.0) / 1000 * max(value(cop, x), 0.0)) for x in range(lo, hi + 1)]
+    if len(pts) < 3:
+        return None
+    line = _least_squares([[1.0, x] for x, _ in pts], [h for _, h in pts])
+    if line is None or line[1] >= 0:
+        return None
+    loss = -line[1]  # kW heat per °C difference
+    limit = line[0] / loss  # outside temperature without heating, at the reference inside temperature
+    kwh = {}
+    for s in SETPOINTS:
+        total = 0.0
+        for x, days in climate_days(climate_mean):
+            heat = loss * max(limit + (s - reference) - x, 0.0)
+            if heat > 0:
+                total += heat / max(cop_at(s, x), 1.0) * 24 * days
+        kwh[f"{s:.1f}"] = round(total)
+    return {"kwh": kwh, "heat_loss_kw_per_degree": round(loss, 3), "heating_limit": round(limit, 1),
+            "climate_mean": climate_mean}
+
+
+def build(days: list[dict], climate_mean: float = 10.5) -> dict | None:
     """The model and its tables per inside temperature, or None without a water temperature curve."""
     water = fit_curve([(d["outside_temp_avg"], d.get("water_target_temp_avg")) for d in days])
     if water is None:
@@ -163,7 +208,10 @@ def build(days: list[dict]) -> dict | None:
         drop = m_cop if m_cop is not None else -COP_DROP_ESTIMATE * base
         return max(base + drop * (water_at(setpoint, x) - value(water, x)), 0.0)
 
+    yearly = yearly_energy(water, cop, power, reference, cop_at, climate_mean)
+
     return {
+        "yearly": yearly,
         "reference_inside": reference,
         "inside_measured": bool(insides),
         "inside": {"learned": k_inside is not None, "per_degree": k_inside, "days": inside_days},

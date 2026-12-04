@@ -214,6 +214,6 @@ def calculate(history: dict, statistics: dict, now: float, tz: tzinfo, s: dict) 
         },
         "curve": curve,
         # third degree curves per inside temperature, used by the History heating curve
-        "model": model_logic.build(used),
+        "model": model_logic.build(used, s.get("climate_mean_temp", 10.5)),
         "days": used,
     }

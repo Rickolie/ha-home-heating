@@ -267,6 +267,31 @@ class HomeHeatingPanel extends HTMLElement {
 
   // ------------------------------------------------------------------------------------------ history graphs
 
+  _yearlyCost(model, sp) {
+    const y = model.yearly;
+    if (!y) return el("div", {}, el("h3", {}, "Estimated yearly cost"),
+      el("p", { class: "muted" }, "Not yet: needs power and COP in the history."));
+    const price = Number(this._draft.energy_price ?? 0.3);
+    const cost = model.setpoints.map((s) => [s, y.kwh[s.toFixed(1)] * price]);
+    const selected = y.kwh[sp.toFixed(1)];
+    const per = (y.kwh[(sp + 1 <= 22 ? sp + 1 : sp).toFixed(1)] / selected - 1) * 100;
+    return el("div", {},
+      el("h3", {}, "Estimated yearly cost per inside temperature"),
+      el("p", {}, el("b", {}, `${sp} °C inside: € ${Math.round(selected * price)} per year`),
+        el("span", { class: "muted" }, ` (${selected} kWh at € ${price.toFixed(2)}/kWh${sp + 1 <= 22 ? `, +${per.toFixed(0)} % per °C warmer` : ""})`)),
+      chart({
+        x: [14, 22], xStep: 1, xLabel: "inside °C", yLabel: "€ per year",
+        series: [
+          { line: cost, color: "var(--primary-color)", width: 3, label: "estimated yearly cost, space heating" },
+          { dots: cost.filter(([s]) => s === sp), color: "var(--primary-color)", opacity: 1 },
+        ],
+      }),
+      el("p", { class: "muted legend-note" },
+        `Estimate: heat loss ${y.heat_loss_kw_per_degree} kW per °C, heating stops at ${y.heating_limit} °C outside `
+        + `(at ${model.reference_inside} °C inside), a typical year around ${y.climate_mean} °C. Space heating only. `
+        + "Rough while there is little data; price and yearly average on the settings below."));
+  }
+
   _historyView() {
     const d = this._status || {};
     const model = (d.history || {}).model;
@@ -323,6 +348,7 @@ class HomeHeatingPanel extends HTMLElement {
           { line: xs.map((x, i) => [x, model.power[i] === null ? null : model.power[i] / 1000]), color: "var(--error-color, #db4437)", width: 3, label: "average kW per outside temperature" },
         ],
       }),
+      this._yearlyCost(model, sp),
       el("h3", {}, "COP"),
       cop.length ? chart({
         x: [-20, 25], xLabel: "outside °C", yLabel: "COP", band: model.data_range,
@@ -469,8 +495,8 @@ function svg(tag, attrs = {}, ...children) {
 }
 
 // series: { line: [[x, y]] } or { dots: [[x, y]] }, with color, width, dash, opacity, label
-function chart({ x, series, xLabel, yLabel, band }) {
-  const W = 640, H = 300, L = 46, R = 12, T = 12, B = 34;
+function chart({ x, series, xLabel, yLabel, band, xStep = 5 }) {
+  const W = 640, H = 300, L = 58, R = 12, T = 12, B = 34;
   const ys = series.flatMap((s) => (s.line || s.dots || []).filter(([px]) => px >= x[0] && px <= x[1]).map(([, y]) => y)).filter((y) => y !== null && Number.isFinite(y));
   if (!ys.length) return el("p", { class: "muted" }, "No data.");
   let y0 = Math.min(...ys), y1 = Math.max(...ys);
@@ -481,14 +507,19 @@ function chart({ x, series, xLabel, yLabel, band }) {
   const sx = (v) => L + ((v - x[0]) / (x[1] - x[0])) * (W - L - R);
   const sy = (v) => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
   const grid = [];
-  for (let v = Math.ceil(x[0] / 5) * 5; v <= x[1]; v += 5) {
+  for (let v = Math.ceil(x[0] / xStep) * xStep; v <= x[1]; v += xStep) {
     grid.push(svg("line", { x1: sx(v), x2: sx(v), y1: T, y2: H - B, class: "grid" }),
       svg("text", { x: sx(v), y: H - B + 16, "text-anchor": "middle", class: "tick" }, v));
   }
-  const step = Math.max(1, Math.ceil((y1 - y0) / 6));
-  for (let v = Math.ceil(y0 / step) * step; v <= y1; v += step) {
+  // a round step: 1, 2, 5, 10, 20, 50, ... giving about 6 lines
+  const raw = Math.max((y1 - y0) / 6, 1e-9);
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map((f) => f * mag).find((v) => v >= raw);
+  y0 = Math.floor(y0 / step) * step;
+  y1 = Math.ceil(y1 / step) * step;
+  for (let v = y0; v <= y1 + step / 1000; v += step) {
     grid.push(svg("line", { x1: L, x2: W - R, y1: sy(v), y2: sy(v), class: "grid" }),
-      svg("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end", class: "tick" }, v));
+      svg("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end", class: "tick" }, Number(v.toFixed(6))));
   }
   const clip = (pts) => pts.filter(([px, py]) => px >= x[0] && px <= x[1] && py !== null && Number.isFinite(py));
   const drawn = series.map((s) => {
