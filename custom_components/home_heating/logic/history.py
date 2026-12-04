@@ -167,11 +167,18 @@ def fit(days: list[dict], key: str) -> dict | None:
     return {"slope": round(slope, 3), "intercept": round(my - slope * mx, 2), "days": n}
 
 
-def calculate(history: dict, statistics: dict, now: float, tz: tzinfo, s: dict) -> dict | None:
-    """Summary of all used days, or None when there are none."""
+def calculate(history: dict, statistics: dict, now: float, tz: tzinfo, s: dict,
+              mixed_days: set[str] | None = None) -> dict | None:
+    """Summary of all used days, or None when there are none.
+
+    mixed_days: dates on which smart heating changed the target for a large part of the day (work,
+    boost). Their daily averages mix two situations, so they are left out.
+    """
     merged = {**days_from_statistics(statistics, now, tz, s), **days_from_history(history, now, tz, s)}
+    mixed = set(mixed_days or ())
     all_days = [{"date": d, **merged[d]} for d in sorted(merged)]
-    used = [d for d in all_days if d["energy"] is not None and d["energy"] >= s["min_day_energy"] and d["ran"]]
+    used = [d for d in all_days if d["energy"] is not None and d["energy"] >= s["min_day_energy"] and d["ran"]
+            and d["date"] not in mixed]
     if not used:
         return None
 
@@ -200,6 +207,7 @@ def calculate(history: dict, statistics: dict, now: float, tz: tzinfo, s: dict) 
         "days_from_history": sum(1 for d in used if d["source"] == "history"),
         "days_from_statistics": sum(1 for d in used if d["source"] == "statistics"),
         "days_skipped": len(all_days) - len(used),
+        "days_mixed": sum(1 for d in all_days if d["date"] in mixed),
         "averages": {
             "outside_temp_avg": average(used, "outside_temp_avg", 1),
             "water_target_temp_avg": average(used, "water_target_temp_avg", 1),

@@ -212,6 +212,7 @@ class HomeHeatingPanel extends HTMLElement {
       row("Days used", `${fmt(hist.days_used)} (${fmt(hist.first_day)} – ${fmt(hist.last_day)})`),
       row("Water curve", (hist.model ? `${hist.model.degree.water === 3 ? "third degree" : "straight line"}, see the History tab` : water.slope !== undefined ? `${water.slope} × outside + ${water.intercept}` : "–")),
       row("Average COP", fmt((hist.averages || {}).cop_avg)),
+      hist.days_mixed ? el("div", { class: "muted" }, `${hist.days_mixed} day(s) left out: smart heating lowered or raised the temperature for part of the day`) : null,
       d.history_error ? el("div", { class: "note" }, d.history_error) : null);
 
     const actions = card("Recent actions",
@@ -232,16 +233,16 @@ class HomeHeatingPanel extends HTMLElement {
       sm.enabled ? row("Target inside", `${fmt(res.target, "°C")} (${fmt(res.strategy)})`) : row("Smart heating", "off"),
       sm.enabled ? el("div", { class: "muted" }, fmt(res.reason)) : null,
       sm.ramp && ff.details && ff.details.ramp_target !== undefined
-        ? row("Water temperature", `rising slowly to ${fmt(ff.details.ramp_target, "°C")}`) : null,
+        ? row("Water temperature", `${ff.details.ramp_target > ff.water_temp ? "rising" : "lowering"} slowly to ${fmt(ff.details.ramp_target, "°C")}`) : null,
       sm.enabled && (sm.plan || []).length
         ? row("Cheapest hours today", sm.plan.map((p) => `${p[0].slice(11, 16)}–${p[1].slice(11, 16)}`).join(", ")) : null,
       (sm.away_events || []).length
-        ? el("div", {}, el("div", { class: "label" }, "Away"), sm.away_events.map((e) =>
+        ? el("div", {}, el("div", { class: "label" }, "Away and work"), sm.away_events.map((e) =>
           el("div", { class: "muted" }, `${day(e.start)} → ${day(e.end)} · ${e.title}`))) : null,
       sm.calendar_error ? el("div", { class: "note" }, `Calendar: ${sm.calendar_error}`) : null,
       (pr.people || []).length ? row(`Answers for ${fmt(pr.date)}`, (pr.people || []).map((n) => {
         const a = (pr.answers || {})[n];
-        return `${n}: ${a === undefined ? "–" : a === 0 ? "home" : `away ${a} d`}`;
+        return `${n}: ${a === undefined ? "–" : a === 0 ? "home" : a === -1 ? "at work" : `away ${a} d`}`;
       }).join(", ")) : null,
       pr.error ? el("div", { class: "note" }, pr.error) : null) : null;
 

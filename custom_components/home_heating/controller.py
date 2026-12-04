@@ -121,7 +121,9 @@ class Controller:
         self.events: list[tuple[datetime, datetime, str]] = []  # calendar events
         self.events_error: str | None = None
         self.smart_plan: dict | None = None  # cheapest hours of the day for the boost
-        self.ramp: tuple[float, float] | None = None  # (water temperature sent, timestamp)
+        self.ramp: tuple | None = None  # (water temperature sent, timestamp, cooling)
+        self.day_log: dict[str, dict] = {}  # date -> seconds at the normal target / in total (smart heating)
+        self._last_tick: float | None = None
         self.presence: dict = {"date": None, "answers": {}, "asked": None, "created": [], "error": None}
         self._mqtt_unsub = None
 
@@ -201,8 +203,9 @@ class Controller:
         self.watchdog = Watchdog.from_dict(data.get("watchdog"))
         self.history = data.get("history")
         self.presence = {**self.presence, **(data.get("presence") or {})}
+        self.day_log = data.get("day_log") or {}
         ramp = data.get("ramp")
-        self.ramp = tuple(ramp) if ramp else None
+        self.ramp = tuple(ramp) if ramp and len(ramp) == 3 else None
         forecast = data.get("forecast") or {}
         if forecast.get("points"):
             self.forecast = [tuple(p) for p in forecast["points"]]
@@ -221,6 +224,7 @@ class Controller:
             "forecast": {"points": self.forecast, "fetched": self.forecast_fetched} if self.forecast else None,
             "presence": self.presence,
             "ramp": list(self.ramp) if self.ramp else None,
+            "day_log": dict(sorted(self.day_log.items())[-400:]),
         }
 
     # ----------------------------------------------------------------------------- reading
@@ -321,7 +325,7 @@ class Controller:
             stats = {key: statistics.get(e, []) for key, e in keys.items() if e}
             tz = dt_util.get_time_zone(self.hass.config.time_zone)
             result = await self.hass.async_add_executor_job(
-                history_logic.calculate, history, stats, dt_util.utcnow().timestamp(), tz, self.s
+                history_logic.calculate, history, stats, dt_util.utcnow().timestamp(), tz, self.s, self.mixed_days()
             )
             if result is None:
                 self.history_error = "no days found on which the heat pump has been used"
@@ -412,6 +416,7 @@ class Controller:
                 s,
             )
             s_ff = {**s, "target_inside": smart.target}
+        self._log_day(now, ts, smart)
 
         # 2b. Heat pump feedforward (also calculated when control is off, to compare)
         ff = ff_logic.calculate(
@@ -501,6 +506,22 @@ class Controller:
         self.price_plan = price_logic.plan_day(now, s, slots, remaining)
         self.price_plan["prices"] = len(slots)
 
+    def _log_day(self, now: datetime, ts: float, smart) -> None:
+        """Per day: how long smart heating kept the normal target. Days where it lowered or raised it
+        for a large part are left out of the history curves (their averages mix two situations)."""
+        last, self._last_tick = self._last_tick, ts
+        if last is None or ts <= last:
+            return
+        seconds = min(ts - last, 3 * self.s["update_interval"])
+        day = self.day_log.setdefault(now.date().isoformat(), {"normal_s": 0.0, "total_s": 0.0})
+        day["total_s"] += seconds
+        if smart is None or smart.target == self.s["smart_normal_temp"]:
+            day["normal_s"] += seconds
+
+    def mixed_days(self) -> set[str]:
+        """Days on which the target differed from normal for more than 10 % of the recorded time."""
+        return {d for d, v in self.day_log.items() if v["total_s"] >= 3600 and v["normal_s"] < 0.9 * v["total_s"]}
+
     def _price_slots(self) -> list[tuple[float, float, float]]:
         """The price list of the price sensor (Boiler tab)."""
         s = self.s
@@ -524,18 +545,25 @@ class Controller:
         self.smart_plan = {"date": today, "slots": [[a, b, p] for a, b, p in chosen], "prices": len(slots)}
 
     def _ramp(self, ff: ff_logic.FeedforwardResult, ts: float) -> None:
-        """Raise the water temperature at most water_ramp_per_hour, so the COP does not drop by a jump.
-        Lowering is immediate."""
-        rate = self.s["water_ramp_per_hour"]
+        """Change the water temperature gradually: raising at most water_ramp_per_hour (the COP does not
+        drop by a jump), lowering at most water_lower_per_hour (the compressor runs down instead of
+        stopping). Measured from the previous run. Switching off, and between heating and cooling, is
+        immediate."""
         if ff.water_temp is None or ff.demand == "off":
+            self.ramp = None
             return
-        if rate and self.ramp is not None and ff.water_temp > self.ramp[0]:
-            allowed = self.ramp[0] + rate * max(ts - self.ramp[1], 0) / 3600
-            if ff.water_temp > allowed:
+        cooling = ff.mode == "Cooling"
+        if self.ramp is not None and len(self.ramp) > 2 and self.ramp[2] == cooling:
+            last, since = self.ramp[0], self.ramp[1]
+            hours = min(max(ts - since, 0), 3 * self.s["update_interval"]) / 3600  # a long gap does not add up
+            up, down = self.s["water_ramp_per_hour"], self.s["water_lower_per_hour"]
+            if up and ff.water_temp > last + up * hours:
                 ff.details["ramp_target"] = ff.water_temp
-                ff.water_temp = round(allowed, 1)
-        if self.ramp is None or ff.water_temp != self.ramp[0]:
-            self.ramp = (ff.water_temp, ts)
+                ff.water_temp = round(last + up * hours, 3)
+            elif down and ff.water_temp < last - down * hours:
+                ff.details["ramp_target"] = ff.water_temp
+                ff.water_temp = round(last - down * hours, 3)
+        self.ramp = (ff.water_temp, ts, cooling)
 
     def _plan_view(self) -> dict | None:
         if not self.price_plan:
@@ -884,7 +912,7 @@ class Controller:
         upcoming = [
             {"start": a.isoformat(), "end": b.isoformat(), "title": t}
             for a, b, t in sorted(self.events)
-            if b > now and self.s["away_word"].lower() in (t or "").lower()
+            if b > now and any(w.lower() in (t or "").lower() for w in (self.s["away_word"], self.s["work_word"]) if w)
         ][:10]
         return {
             "enabled": self.s["smart_enabled"],
@@ -965,27 +993,36 @@ class Controller:
             if not self.presence.get("date"):
                 self.presence["date"] = (dt_util.now() + timedelta(days=1)).date().isoformat()
             self.presence["answers"] = {**self.presence.get("answers", {}), name: days}
-            result = f"{name}: {'home' if days == 0 else f'away {days} day(s)'} from {self.presence['date']}"
+            result = f"{name}: {presence_logic.describe(days)} on {self.presence['date']}"
             await self._async_create_away_event()
         await self._async_mqtt("presence/status", {"result": result, **self.presence}, retain=True)
         await self.async_tick()
         return result
 
     async def _async_create_away_event(self) -> None:
-        """Everybody is away: add the away period to the calendar, once per date."""
+        """Everybody is away (or at work): add the away or work period to the calendar, once per date."""
         s = self.s
         names = presence_logic.people(s["presence_people"])
-        days = presence_logic.all_away(self.presence.get("answers", {}), names)
+        result = presence_logic.summary(self.presence.get("answers", {}), names)
         date = self.presence.get("date")
-        if not days or not date or date in self.presence.get("created", []) or not s["away_calendar"]:
+        if not result or not date or date in self.presence.get("created", []) or not s["away_calendar"]:
             return
+        kind, days = result
         start = dt_util.parse_date(date)
+        description = ", ".join(f"{n}: {presence_logic.describe(d)}" for n, d in self.presence["answers"].items())
+        if kind == "away":
+            event = {"summary": f"{s['away_word']} (from the answers)", "start_date": start.isoformat(),
+                     "end_date": (start + timedelta(days=days)).isoformat()}
+        else:
+            day = dt_util.start_of_local_day(start)
+            (lh, lm), (bh, bm) = ((int(p) for p in s[k].split(":")) for k in ("work_leave_time", "work_back_time"))
+            event = {"summary": f"{s['work_word']} (from the answers)",
+                     "start_date_time": day.replace(hour=lh, minute=lm).isoformat(),
+                     "end_date_time": day.replace(hour=bh, minute=bm).isoformat()}
         try:
             await self.hass.services.async_call(
                 "calendar", "create_event",
-                {"entity_id": s["away_calendar"], "summary": f"{s['away_word']} (from the answers)",
-                 "description": ", ".join(f"{n}: {d} day(s)" for n, d in self.presence["answers"].items()),
-                 "start_date": start.isoformat(), "end_date": (start + timedelta(days=days)).isoformat()},
+                {"entity_id": s["away_calendar"], "description": description, **event},
                 blocking=True,
             )
             self.presence["created"] = [*self.presence.get("created", [])[-30:], date]

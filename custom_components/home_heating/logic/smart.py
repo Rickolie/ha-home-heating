@@ -7,6 +7,9 @@ temperature, or the lookup table shifted). In this order:
    The level depends on how long the away period is: from 14 days 14 °C, from 3 days 16 °C,
    shorter 18 °C. On the day you leave you are still home in the morning: until the leave time
    it stays at least 19 °C.
+   Work (calendar): an event whose title contains the work word (default "Work"): the work level.
+   Before the end of an away or work period the target rises gradually, at the rate the house warms
+   up, so it is back at the normal temperature when you come home.
 2. Boost to 22 °C:
    - cheap: now is one of the cheapest hours of the day, or the expected solar power next hour is
      above the threshold
@@ -49,7 +52,7 @@ class SmartResult:
 
 
 def away_period(events: list[tuple[datetime, datetime, str]], now: datetime, word: str) -> tuple[datetime, datetime] | None:
-    """The running away event; when several, the longest."""
+    """The running event with `word` in its title; when several, the longest."""
     word = (word or "away").lower()
     running = [(start, end) for start, end, title in events if word in (title or "").lower() and start <= now < end]
     return max(running, key=lambda p: p[1] - p[0]) if running else None
@@ -68,6 +71,18 @@ def _cop(model: dict, setpoint: float, outside: float) -> float | None:
     return interpolate(points, outside) if points else None
 
 
+def _preheat(level: float, normal: float, end: datetime, now: datetime, s: dict) -> float | None:
+    """Target while heating up before the end of a lowered period, or None when it is not time yet.
+    The target rises at the rate the house warms up and reaches normal at the end."""
+    rate = s["warmup_per_hour"]
+    if not rate or level >= normal:
+        return None
+    start = end - timedelta(hours=(normal - level) / rate)
+    if now < start:
+        return None
+    return round(min(level + rate * (now - start).total_seconds() / HOUR, normal), 2)
+
+
 def decide(inp: SmartInput, s: dict) -> SmartResult:
     normal = s["smart_normal_temp"]
 
@@ -84,7 +99,21 @@ def decide(inp: SmartInput, s: dict) -> SmartResult:
             target = max(level, s["leave_min_temp"])
             return SmartResult(target, "leaving", f"leaving today: at least {s['leave_min_temp']:g} °C until "
                                f"{s['leave_time']}, then {level:g} °C", away)
+        warming = _preheat(level, normal, end, inp.now, s)
+        if warming is not None:
+            return SmartResult(warming, "warming up", f"back home {end:%d-%m %H:%M}: warming up from {level:g} °C", away)
         return SmartResult(level, "away", f"away {days:g} days until {end:%d-%m %H:%M}", away)
+
+    # 1b. Work
+    work = away_period(inp.events, inp.now, s["work_word"])
+    if work:
+        start, end = work
+        level = s["work_temp"]
+        info = {"start": start.isoformat(), "end": end.isoformat(), "days": 0, "level": level}
+        warming = _preheat(level, normal, end, inp.now, s)
+        if warming is not None:
+            return SmartResult(warming, "warming up", f"home at {end:%H:%M}: warming up from {level:g} °C", info)
+        return SmartResult(level, "work", f"at work until {end:%H:%M}", info)
 
     # 2. Boosts
     boost = s["boost_temp"]

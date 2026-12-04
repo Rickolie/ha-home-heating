@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from logic.model import build
-from logic.presence import all_away, parse, people
+from logic.presence import WORK_DAY, all_away, describe, parse, people, summary
 from logic.smart import SmartInput, decide
 from settings import defaults
 
@@ -91,3 +91,36 @@ def test_presence_answers():
     assert all_away({"Rick": 3}, names) is None  # Anna did not answer
     assert all_away({"Rick": 3, "Anna": 0}, names) is None  # Anna is home
     assert all_away({}, []) is None
+
+
+def test_work_answers():
+    assert parse("work") == parse("Werk") == WORK_DAY
+    names = ["Rick", "Anna"]
+    assert summary({"Rick": WORK_DAY, "Anna": 3}, names) == ("work", 0)  # the house is empty during work
+    assert summary({"Rick": 2, "Anna": 3}, names) == ("away", 2)
+    assert summary({"Rick": WORK_DAY, "Anna": 0}, names) is None
+    assert summary({"Rick": WORK_DAY}, names) is None  # Anna did not answer
+    assert all_away({"Rick": WORK_DAY, "Anna": 3}, names) is None
+    assert [describe(d) for d in (0, WORK_DAY, 2)] == ["home", "at work", "away 2 day(s)"]
+
+
+def test_work_period_and_warming_up():
+    events = [(day(4, 8), day(4, 17), "Work")]
+    r = run(now=day(4, 10), events=events)
+    assert (r.target, r.strategy) == (18, "work")
+    # 2 °C at 0.5 °C per hour: warming up starts 4 hours before 17:00
+    assert run(now=day(4, 12), events=events).strategy == "work"
+    r = run(now=datetime(2026, 12, 4, 15, 0, tzinfo=TZ), events=events)
+    assert (r.target, r.strategy) == (19, "warming up")
+    r = run(now=datetime(2026, 12, 4, 16, 30, tzinfo=TZ), events=events)
+    assert r.target == 19.75
+    assert run(now=day(4, 18), events=events).strategy == "normal"
+    # no warming up
+    assert run({"warmup_per_hour": 0}, now=day(4, 16), events=events).target == 18
+
+
+def test_away_warms_up_before_coming_home():
+    events = [(day(1), day(8, 18), "Away")]  # 7.75 days: 16 °C
+    assert run(now=day(8, 9), events=events).target == 16
+    r = run(now=day(8, 14), events=events)  # 4 °C at 0.5 °C per hour: from 10:00
+    assert (r.target, r.strategy) == (18, "warming up")

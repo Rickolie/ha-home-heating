@@ -170,17 +170,23 @@ SECTIONS = [
             "- Away: an event in the calendar whose title contains the away word is running. The longer the away "
             "period, the lower the temperature. On the day you leave you are still home in the morning: until the "
             "leave time it stays at least the set temperature.\n"
+            "- Work: an event whose title contains the work word: the work temperature.\n"
+            "- Before the end of a work or away period the target rises gradually, at the rate the house warms "
+            "up, so it is back at the normal temperature when you come home.\n"
             "- Boost: during the cheapest hours of the day or with enough expected solar power, or when the COP "
             "will be clearly lower in a few hours (colder forecast): heat the house up to the boost temperature now.\n"
             "- Otherwise the normal inside temperature. After a boost or away period the target goes back to it, "
             "so the water temperature goes down again.\n\n"
-            "The water temperature rises at most 'Raise the water temperature at most' per hour, so the COP does "
-            "not drop because of a sudden jump. Lowering is immediate.\n\n"
+            "The water temperature changes gradually: raising at most 'Raise the water temperature at most' per "
+            "hour, so the COP does not drop by a sudden jump, and lowering at most 'Lower the water temperature "
+            "at most', so the compressor runs down instead of stopping and starting again.\n\n"
+            "Days on which smart heating changed the target for more than 10 % of the day (work, boost) are left "
+            "out of the history curves: their daily averages mix two situations.\n\n"
             "Presence question: every evening each person gets 'Will you be at home tomorrow?' via MQTT (for "
-            "Node-RED / Signal) and/or a notify service. Answers: yes, no (1 day), or no and a number of days "
-            "(e.g. 'no 3'), back via MQTT topic <base>/presence/answer {\"person\": \"Rick\", \"answer\": \"no 3\"} "
+            "Node-RED / Signal) and/or a notify service. Answers: yes, work (away during working hours, home in "
+            "the evening), no (1 day), or no and a number of days (e.g. 'no 3'), back via MQTT topic <base>/presence/answer {\"person\": \"Rick\", \"answer\": \"no 3\"} "
             "or the action home_heating.presence_answer. When everybody is away, the away period is added to the "
-            "calendar. You can also add away events to the calendar yourself."
+            "calendar; when everybody is away or at work, a work period for tomorrow's working hours. You can also add away events to the calendar yourself."
         ),
         "fields": [
             {"key": "smart_enabled", "type": "bool", "default": False, "label": "Smart heating"},
@@ -192,7 +198,15 @@ SECTIONS = [
              "table) °C water per °C inside."},
             {"key": "water_ramp_per_hour", "type": "number", "default": 2, "min": 0, "max": 20, "step": 0.5, "unit": "°C/h",
              "label": "Raise the water temperature at most",
-             "help": "Per hour, so the heat pump stays efficient. 0: no limit. Lowering is always immediate."},
+             "help": "Per hour, so the COP does not drop by a jump. 0: no limit."},
+            {"key": "water_lower_per_hour", "type": "number", "default": 1, "min": 0, "max": 20, "step": 0.5,
+             "unit": "°C/h", "label": "Lower the water temperature at most",
+             "help": "Per hour: the compressor runs down instead of stopping and starting again. 0: immediately. "
+             "Switching off, and between heating and cooling, is always immediate."},
+            {"key": "warmup_per_hour", "type": "number", "default": 0.5, "min": 0, "max": 5, "step": 0.1,
+             "unit": "°C/h", "label": "The house warms up about",
+             "help": "Before the end of a work or away period the target rises at this rate, so it is back at the "
+             "normal temperature when you come home. 0: back to normal only at the end."},
             {"key": "boost_temp", "type": "number", "default": 22, "min": 18, "max": 24, "step": 0.5, "unit": "°C",
              "label": "Boost inside temperature"},
             {"key": "boost_price_enabled", "type": "bool", "default": True, "label": "Boost during the cheapest hours",
@@ -213,6 +227,12 @@ SECTIONS = [
              "help": "Create a Local Calendar once (Settings → Devices & services → Add integration → Local "
              "Calendar), e.g. 'Home Heating', and choose it here."},
             {"key": "away_word", "type": "text", "default": "Away", "label": "Away events contain"},
+            {"key": "work_word", "type": "text", "default": "Work", "label": "Work events contain"},
+            {"key": "work_temp", "type": "number", "default": 18, "min": 10, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "Work temperature", "help": "While everybody is away for work."},
+            {"key": "work_leave_time", "type": "time", "default": "08:00", "label": "Work: away from",
+             "help": "For the work period added from the answers."},
+            {"key": "work_back_time", "type": "time", "default": "17:00", "label": "Work: home at"},
             {"key": "away_short_temp", "type": "number", "default": 18, "min": 10, "max": 22, "step": 0.5, "unit": "°C",
              "label": "Away temperature (short)",
              "help": "Away for less than the 'medium' number of days, e.g. one night."},
@@ -235,7 +255,7 @@ SECTIONS = [
              "help": "Names, comma separated. The number of names is the number of people that is asked."},
             {"key": "presence_time", "type": "time", "default": "20:00", "label": "Ask at"},
             {"key": "presence_question", "type": "text", "label": "Question",
-             "default": "{person}, will you be at home tomorrow? Answer yes, no, or no and a number of days (no 3)."},
+             "default": "{person}, will you be at home tomorrow? Answer yes, work, no, or no and a number of days (no 3)."},
             {"key": "presence_mqtt", "type": "bool", "default": True, "label": "Send the question on MQTT",
              "help": "Topic <base>/presence/question with {person, question, date}; Node-RED sends it via Signal."},
             {"key": "presence_notify_service", "type": "text", "default": "", "label": "Send the question with",

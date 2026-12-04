@@ -20,9 +20,12 @@ It replaces a set of Node-RED flows (heat pump history, feedforward and boiler) 
 
 **Smart heating**: chooses a target inside temperature, which the feedforward turns into the water temperature (the history curve for that inside temperature, or the lookup table shifted).
 - Away (a Local Calendar): the longer away, the lower (default 18 / 16 / 14 °C for short / from 3 days / from 14 days). On the day you leave it stays at least 19 °C until 09:00.
+- Work (an event with "Work" in the title): 18 °C during working hours (default 08:00–17:00).
+- Warming up before you come home: the target rises gradually (default 0.5 °C per hour), so it is back at 20 °C at the end of an away or work period without a big jump in water temperature.
 - Boost to 22 °C during the cheapest hours of the day, with enough expected solar power, or before the COP drops (colder forecast in a few hours).
-- The water temperature rises at most 2 °C per hour (settable), so the COP does not drop by a jump.
-- Presence question every evening per person: "Will you be at home tomorrow?" via MQTT and/or a notify service. When everybody is away, the away period is added to the calendar.
+- The water temperature rises at most 2 °C per hour and is lowered at most 1 °C per hour (both settable). Lowering slowly keeps the compressor running at low power instead of stopping it for hours and restarting it hard afterwards.
+- Presence question every evening per person: "Will you be at home tomorrow?" via MQTT and/or a notify service. Answers: yes, work, no, or no and a number of days. When everybody is away, the away period is added to the calendar; when everybody is away or at work, a work period for tomorrow.
+- Days on which smart heating changed the target for more than 10 % of the day are left out of the history: their daily averages mix two situations.
 
 **Ventilation boost**: maximum ventilation when it is warmer than the set value outside (default 10 °C), but cooler outside than inside, and warm inside (default 22 °C). Back to normal afterwards (for a fan: the speed it had before).
 
@@ -63,7 +66,7 @@ Published through the MQTT integration of Home Assistant (base topic configurabl
 | `home_heating/heartbeat` | no | every run, to detect that Home Assistant or the integration stopped |
 
 | `home_heating/presence/question` | no | `{person, question, date}`: send it to that person (Signal, Telegram) |
-| `home_heating/presence/answer` | – | publish `{"person": "Rick", "answer": "no 3"}`: yes / no / no and a number of days |
+| `home_heating/presence/answer` | – | publish `{"person": "Rick", "answer": "no 3"}`: yes / work / no / no and a number of days |
 | `home_heating/presence/answer/<person>` | – | publish the answer as plain text, e.g. `nee 5` |
 | `home_heating/presence/status` | yes | the answers so far and what was understood |
 

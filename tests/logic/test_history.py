@@ -52,3 +52,13 @@ def test_fit_line():
     days = [{"outside_temp_avg": x, "v": 40 - 0.5 * x} for x in (-5, 0, 5, 10)]
     assert fit(days, "v") == {"slope": -0.5, "intercept": 40.0, "days": 4}
     assert fit(days[:1], "v") is None
+
+
+def test_mixed_days_are_left_out():
+    data = load("hist-input")
+    history = {k: [(p["lu"], p["s"]) for p in data["history"].get(e, [])] for k, e in E.items()}
+    statistics = {k: [{**r, "start": r["start"] / 1000} for r in data["statistics"].get(e, [])] for k, e in E.items()}
+    full = calculate(history, statistics, data["now"] / 1000, ZoneInfo("UTC"), defaults())
+    one = full["days"][0]["date"]
+    result = calculate(history, statistics, data["now"] / 1000, ZoneInfo("UTC"), defaults(), mixed_days={one})
+    assert result["days_used"] == full["days_used"] - 1 and result["days_mixed"] == 1
