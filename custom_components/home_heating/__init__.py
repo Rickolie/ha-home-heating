@@ -8,11 +8,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import voluptuous as vol
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+)
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
@@ -47,6 +53,22 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     for service in ("recalculate_history", "refresh_forecast", "start_legionella", "plan_prices"):
         hass.services.async_register(DOMAIN, service, handle)
+
+    async def presence_answer(call: ServiceCall) -> ServiceResponse:
+        if (c := controller()) is None:
+            return {"result": "Home Heating is not set up"}
+        return {"result": await c.async_presence_answer(call.data["person"], call.data["answer"])}
+
+    async def ask_presence(call: ServiceCall) -> None:
+        if (c := controller()) is not None:
+            await c.async_ask_presence()
+
+    hass.services.async_register(
+        DOMAIN, "presence_answer", presence_answer,
+        schema=vol.Schema({vol.Required("person"): cv.string, vol.Required("answer"): vol.Any(cv.string, int)}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(DOMAIN, "ask_presence", ask_presence)
     return True
 
 

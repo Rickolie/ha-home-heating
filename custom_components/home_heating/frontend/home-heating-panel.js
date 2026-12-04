@@ -224,7 +224,28 @@ class HomeHeatingPanel extends HTMLElement {
         el("button", { onclick: () => this._action("plan_prices", "Plan prices") }, "Plan prices"),
         el("button", { onclick: () => this._action("start_legionella", "Start legionella run") }, "Start legionella run")));
 
-    return el("div", { class: "grid" }, watchdog, heat, boiler, inputs, history, actions,
+    const sm = d.smart || {};
+    const res = sm.result || {};
+    const pr = d.presence || {};
+    const day = (iso) => (iso || "").slice(0, 16).replace("T", " ");
+    const smart = (sm.enabled || (pr.people || []).length) ? card("Smart heating",
+      sm.enabled ? row("Target inside", `${fmt(res.target, "°C")} (${fmt(res.strategy)})`) : row("Smart heating", "off"),
+      sm.enabled ? el("div", { class: "muted" }, fmt(res.reason)) : null,
+      sm.ramp && ff.details && ff.details.ramp_target !== undefined
+        ? row("Water temperature", `rising slowly to ${fmt(ff.details.ramp_target, "°C")}`) : null,
+      sm.enabled && (sm.plan || []).length
+        ? row("Cheapest hours today", sm.plan.map((p) => `${p[0].slice(11, 16)}–${p[1].slice(11, 16)}`).join(", ")) : null,
+      (sm.away_events || []).length
+        ? el("div", {}, el("div", { class: "label" }, "Away"), sm.away_events.map((e) =>
+          el("div", { class: "muted" }, `${day(e.start)} → ${day(e.end)} · ${e.title}`))) : null,
+      sm.calendar_error ? el("div", { class: "note" }, `Calendar: ${sm.calendar_error}`) : null,
+      (pr.people || []).length ? row(`Answers for ${fmt(pr.date)}`, (pr.people || []).map((n) => {
+        const a = (pr.answers || {})[n];
+        return `${n}: ${a === undefined ? "–" : a === 0 ? "home" : `away ${a} d`}`;
+      }).join(", ")) : null,
+      pr.error ? el("div", { class: "note" }, pr.error) : null) : null;
+
+    return el("div", { class: "grid" }, watchdog, heat, smart, boiler, inputs, history, actions,
       el("div", { class: "muted footer" }, `Home Heating ${fmt(d.version)} · updated ${fmt((d.updated || "").slice(11, 19))}`));
   }
 
@@ -294,6 +315,14 @@ class HomeHeatingPanel extends HTMLElement {
           { line: water, color: "var(--primary-color)", width: 3, label: `history curve at ${sp} °C inside` },
         ],
       }),
+      el("h3", {}, "Average power"),
+      chart({
+        x: [-20, 25], xLabel: "outside °C", yLabel: "kW", band: model.data_range,
+        series: [
+          { dots: points.filter((p) => p[4] !== null && p[4] !== undefined).map((p) => [p[0], p[4] / 1000]), color: "var(--secondary-text-color)", opacity: 0.35 },
+          { line: xs.map((x, i) => [x, model.power[i] === null ? null : model.power[i] / 1000]), color: "var(--error-color, #db4437)", width: 3, label: "average kW per outside temperature" },
+        ],
+      }),
       el("h3", {}, "COP"),
       cop.length ? chart({
         x: [-20, 25], xLabel: "outside °C", yLabel: "COP", band: model.data_range,
@@ -305,12 +334,12 @@ class HomeHeatingPanel extends HTMLElement {
       el("p", { class: "muted legend-note" }, "Dots: days from the history (coloured: inside temperature within 0.25 °C of the selected one). Shaded: the outside temperatures in the data."),
       el("h3", {}, `Per outside temperature at ${sp} °C inside`),
       el("table", { class: "curve-table" },
-        el("tr", {}, el("th", {}, "Outside"), el("th", { class: "value" }, "Water"), el("th", { class: "value" }, "COP"), el("th", { class: "value" }, "Power")),
+        el("tr", {}, el("th", {}, "Outside"), el("th", { class: "value" }, "Water"), el("th", { class: "value" }, "COP"), el("th", { class: "value" }, "Average kW")),
         xs.map((x, i) => [x, i]).filter(([x]) => x % 2 === 0).map(([x, i]) => el("tr", {},
           el("td", {}, `${x} °C`),
           el("td", { class: "value" }, fmt(model.water[key][i], "°C")),
           el("td", { class: "value" }, fmt(model.cop[key][i])),
-          el("td", { class: "value" }, fmt(model.power[i], "W"))))),
+          el("td", { class: "value" }, model.power[i] === null ? "–" : `${(model.power[i] / 1000).toFixed(2)} kW`)))),
     );
     return card;
   }
@@ -432,7 +461,10 @@ const SVG = "http://www.w3.org/2000/svg";
 function svg(tag, attrs = {}, ...children) {
   const node = document.createElementNS(SVG, tag);
   for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null) node.setAttribute(k, v);
-  for (const c of children.flat()) if (c) node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;  // 0 is a value: keep it
+    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
   return node;
 }
 
@@ -443,7 +475,9 @@ function chart({ x, series, xLabel, yLabel, band }) {
   if (!ys.length) return el("p", { class: "muted" }, "No data.");
   let y0 = Math.min(...ys), y1 = Math.max(...ys);
   const pad = Math.max((y1 - y0) * 0.08, 0.5);
+  const positive = y0 >= 0;
   y0 = Math.floor(y0 - pad); y1 = Math.ceil(y1 + pad);
+  if (positive) y0 = Math.max(y0, 0);  // power, COP: no axis below 0
   const sx = (v) => L + ((v - x[0]) / (x[1] - x[0])) * (W - L - R);
   const sy = (v) => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
   const grid = [];

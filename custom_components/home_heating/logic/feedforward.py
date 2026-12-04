@@ -178,7 +178,9 @@ def calculate(inp: FeedforwardInput, s: dict, state: FeedforwardState) -> Feedfo
 
     # 3. Heating curve ----------------------------------------------------------------------------
     hist = (inp.history_fit or {}).get("water_target_temp")
-    setpoint = s["history_inside_setpoint"]
+    # Smart heating sets a target inside temperature; without it the chosen history inside temperature
+    target = s.get("target_inside")
+    setpoint = target if target is not None else s["history_inside_setpoint"]
     if s["curve_source"] == "History" and inp.history_model:
         # learned curve for the chosen inside temperature
         r.curve_source = f"History ({setpoint:g} °C inside)"
@@ -188,7 +190,13 @@ def calculate(inp: FeedforwardInput, s: dict, state: FeedforwardState) -> Feedfo
         water = _line(hist, x)
     else:
         r.curve_source = "Manual (history unavailable)" if s["curve_source"] == "History" else "Manual"
-        water = interpolate(table_from_rows(s["heating_table"]), x)
+        table = table_from_rows(s["heating_table"])
+        water = interpolate(table, x)
+        if target is not None and target != s["table_inside_temp"]:
+            # warmer inside needs warmer water: (1 - slope of the table) °C water per °C inside
+            table_slope = (interpolate(table, x + 0.5) - interpolate(table, x - 0.5)) / 1.0
+            water += (target - s["table_inside_temp"]) * (1 - table_slope)
+            r.details["table_shift"] = round((target - s["table_inside_temp"]) * (1 - table_slope), 1)
     r.mode, r.demand = "Curve", "heat"
     r.water_temp = min(max(water, s["min_water_temp"]), s["max_water_temp"])
 
@@ -204,12 +212,20 @@ def calculate(inp: FeedforwardInput, s: dict, state: FeedforwardState) -> Feedfo
             r.demand = "off"  # stopped earlier today
         elif heated_h < s["simple_min_hours"]:
             pass  # heat at least the minimum time, also when it is already warm enough inside
-        elif inp.inside is not None and inp.inside >= s["simple_stop_inside_temp"]:
+        elif inp.inside is not None and inp.inside >= _stop_temp(s):
             state.stopped_day = r.heating_day  # reached: off for the rest of the heating day
             r.demand = "off"
         # inside temperature unavailable: keep heating
 
     return _finish(r, inp, s)
+
+
+def _stop_temp(s: dict) -> float:
+    """Stop temperature of the simple day schedule: the smart heating target when it differs from normal."""
+    target = s.get("target_inside")
+    if target is not None and target != s["smart_normal_temp"]:
+        return target
+    return s["simple_stop_inside_temp"]
 
 
 def _finish(r: FeedforwardResult, inp: FeedforwardInput, s: dict | None = None) -> FeedforwardResult:

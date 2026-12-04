@@ -44,7 +44,9 @@ from .const import (
 from .logic import boiler as boiler_logic
 from .logic import feedforward as ff_logic
 from .logic import history as history_logic
+from .logic import presence as presence_logic
 from .logic import prices as price_logic
+from .logic import smart as smart_logic
 from .logic import ventilation as vent_logic
 from .logic.inputs import Reading, Source, rolling_average, select
 from .logic.watchdog import Watchdog
@@ -115,6 +117,13 @@ class Controller:
         self.dry_run_last: dict[str, str] = {}  # entity -> last logged dry-run action, logged once
         self.run_error: str | None = None
         self.data: dict = {}
+        # smart heating
+        self.events: list[tuple[datetime, datetime, str]] = []  # calendar events
+        self.events_error: str | None = None
+        self.smart_plan: dict | None = None  # cheapest hours of the day for the boost
+        self.ramp: tuple[float, float] | None = None  # (water temperature sent, timestamp)
+        self.presence: dict = {"date": None, "answers": {}, "asked": None, "created": [], "error": None}
+        self._mqtt_unsub = None
 
     # ----------------------------------------------------------------------------- life cycle
 
@@ -126,11 +135,16 @@ class Controller:
         """Home Assistant is running: fill the 24 h average and get forecast and history."""
         await self._async_prefill_outside()
         await self.async_refresh_forecast()
+        await self.async_refresh_calendar()
+        await self._async_subscribe_answers()
         await self.async_tick()
         # always at start-up: the stored result has no list of days (graphs) and may be from long ago
         self.hass.async_create_background_task(self.async_recalculate_history(), "home_heating history")
 
     async def async_stop(self) -> None:
+        if self._mqtt_unsub:
+            self._mqtt_unsub()
+            self._mqtt_unsub = None
         for unsub in self._unsubs + self._schedule_unsubs:
             unsub()
         self._unsubs.clear()
@@ -145,13 +159,26 @@ class Controller:
             async_track_time_interval(self.hass, self._async_interval, timedelta(seconds=self.s["update_interval"])),
             async_track_time_interval(self.hass, self._async_forecast_interval, timedelta(minutes=FORECAST_INTERVAL_MIN)),
             async_track_time_change(self.hass, self._async_history_time, hour=hour, minute=minute, second=0),
+            async_track_time_interval(self.hass, self._async_calendar_interval, timedelta(minutes=15)),
         ]
+        ask_hour, ask_minute = (int(p) for p in self.s["presence_time"].split(":"))
+        self._schedule_unsubs.append(
+            async_track_time_change(self.hass, self._async_presence_time, hour=ask_hour, minute=ask_minute, second=0))
 
     async def async_apply_settings(self) -> None:
         """Settings changed on the sidebar page or with a switch."""
         self.s = settings_mod.merged(self.entry.options)
         self._schedule()
+        self.smart_plan = None  # the cheapest hours may have changed
+        await self.async_refresh_calendar()
+        await self._async_subscribe_answers()
         await self.async_tick()
+
+    async def _async_calendar_interval(self, _now=None) -> None:
+        await self.async_refresh_calendar()
+
+    async def _async_presence_time(self, _now=None) -> None:
+        await self.async_ask_presence()
 
     async def _async_interval(self, _now=None) -> None:
         await self.async_tick()
@@ -173,6 +200,9 @@ class Controller:
         self.price_plan = data.get("price_plan")
         self.watchdog = Watchdog.from_dict(data.get("watchdog"))
         self.history = data.get("history")
+        self.presence = {**self.presence, **(data.get("presence") or {})}
+        ramp = data.get("ramp")
+        self.ramp = tuple(ramp) if ramp else None
         forecast = data.get("forecast") or {}
         if forecast.get("points"):
             self.forecast = [tuple(p) for p in forecast["points"]]
@@ -189,6 +219,8 @@ class Controller:
             "watchdog": self.watchdog.to_store(),
             "history": history,
             "forecast": {"points": self.forecast, "fetched": self.forecast_fetched} if self.forecast else None,
+            "presence": self.presence,
+            "ramp": list(self.ramp) if self.ramp else None,
         }
 
     # ----------------------------------------------------------------------------- reading
@@ -363,7 +395,25 @@ class Controller:
             self.outside_samples.popleft()
         outside_avg = rolling_average(list(self.outside_samples), ts, 24)
 
-        # 2a. Heat pump feedforward (also calculated when control is off, to compare)
+        # 2a. Smart heating: the target inside temperature
+        smart = None
+        s_ff = s
+        if s["smart_enabled"]:
+            self._plan_smart(now)
+            forecast_ok = bool(self.forecast and self.forecast_fetched
+                               and ts - self.forecast_fetched < s["forecast_max_age_hours"] * 3600)
+            smart = smart_logic.decide(
+                smart_logic.SmartInput(
+                    now=now, outside=outside, forecast=self.forecast if forecast_ok else None,
+                    model=(self.history or {}).get("model"),
+                    in_cheap_slot=s["boost_price_enabled"] and price_logic.in_plan(self.smart_plan, ts),
+                    solar_next_hour=readings["in_solar_next_hour"].value, events=self.events,
+                ),
+                s,
+            )
+            s_ff = {**s, "target_inside": smart.target}
+
+        # 2b. Heat pump feedforward (also calculated when control is off, to compare)
         ff = ff_logic.calculate(
             ff_logic.FeedforwardInput(
                 now=now, outside=outside, outside_avg_24h=outside_avg, inside=inside,
@@ -371,17 +421,18 @@ class Controller:
                 history_fit=(self.history or {}).get("fit"),
                 history_model=(self.history or {}).get("model"),
             ),
-            s, self.ff_state,
+            s_ff, self.ff_state,
         )
+        self._ramp(ff, ts)
 
-        # 2b. Ventilation boost
+        # 2c. Ventilation boost
         if s["vent_enabled"]:
             vent_active, vent_reason = vent_logic.boost(outside, inside, s, self.vent_active)
         else:
             vent_active, vent_reason = False, "disabled"
         vent_changed = vent_active != self.vent_active
 
-        # 2c. Boiler
+        # 2d. Boiler
         holiday = readings["in_holiday"].value in ("on", "true", "home_away", "True")
         if s["price_enabled"]:
             self._plan_prices(now, readings)
@@ -419,10 +470,13 @@ class Controller:
             "ventilation": {"active": vent_active, "reason": vent_reason},
             "boiler": {**asdict(boiler), "legionella": self.boiler_state.legionella, "holiday": holiday,
                        "price_plan": self._plan_view()},
+            "smart": self._smart_view(smart, now),
+            "presence": {**self.presence, "people": presence_logic.people(s["presence_people"])},
             "history": {k: v for k, v in (self.history or {}).items() if k != "days"} or None,
-            # the days as dots for the graphs: [outside, water, COP, inside]
+            # the days as dots for the graphs: [outside, water, COP, inside, power]
             "history_points": [
-                [d.get("outside_temp_avg"), d.get("water_target_temp_avg"), d.get("cop_avg"), d.get("inside_temp_avg")]
+                [d.get("outside_temp_avg"), d.get("water_target_temp_avg"), d.get("cop_avg"), d.get("inside_temp_avg"),
+                 d.get("power_avg")]
                 for d in (self.history or {}).get("days") or []
             ],
             "history_error": self.history_error,
@@ -442,16 +496,46 @@ class Controller:
         due = (now.hour, now.minute) >= (hour, minute)
         if not force and (not due or (self.price_plan or {}).get("date") == today):
             return
+        slots = self._price_slots()
+        remaining = readings["in_solar_remaining_today"].value
+        self.price_plan = price_logic.plan_day(now, s, slots, remaining)
+        self.price_plan["prices"] = len(slots)
+
+    def _price_slots(self) -> list[tuple[float, float, float]]:
+        """The price list of the price sensor (Boiler tab)."""
+        s = self.s
         items = []
         st = self.hass.states.get(s["price_entity"]) if s["price_entity"] else None
         for attribute in s["price_attribute"].split(","):
             value = st.attributes.get(attribute.strip()) if st else None
             if isinstance(value, list):
                 items += value
-        slots = price_logic.parse(items, s["price_time_key"], s["price_value_key"], s["price_factor"])
-        remaining = readings["in_solar_remaining_today"].value
-        self.price_plan = price_logic.plan_day(now, s, slots, remaining)
-        self.price_plan["prices"] = len(slots)
+        return price_logic.parse(items, s["price_time_key"], s["price_value_key"], s["price_factor"])
+
+    def _plan_smart(self, now: datetime) -> None:
+        """The cheapest hours of today for the boost, once a day (and again when there were no prices yet)."""
+        today = now.date().isoformat()
+        if (self.smart_plan or {}).get("date") == today and self.smart_plan.get("slots"):
+            return
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        end = start + timedelta(days=1)
+        slots = self._price_slots()
+        chosen = price_logic.cheapest(slots, start.timestamp(), end.timestamp(), self.s["boost_price_hours"])
+        self.smart_plan = {"date": today, "slots": [[a, b, p] for a, b, p in chosen], "prices": len(slots)}
+
+    def _ramp(self, ff: ff_logic.FeedforwardResult, ts: float) -> None:
+        """Raise the water temperature at most water_ramp_per_hour, so the COP does not drop by a jump.
+        Lowering is immediate."""
+        rate = self.s["water_ramp_per_hour"]
+        if ff.water_temp is None or ff.demand == "off":
+            return
+        if rate and self.ramp is not None and ff.water_temp > self.ramp[0]:
+            allowed = self.ramp[0] + rate * max(ts - self.ramp[1], 0) / 3600
+            if ff.water_temp > allowed:
+                ff.details["ramp_target"] = ff.water_temp
+                ff.water_temp = round(allowed, 1)
+        if self.ramp is None or ff.water_temp != self.ramp[0]:
+            self.ramp = (ff.water_temp, ts)
 
     def _plan_view(self) -> dict | None:
         if not self.price_plan:
@@ -722,6 +806,25 @@ class Controller:
                 checks["prices"] = ("warning", f"No prices found in {s['price_entity']}.{s['price_attribute']}")
             else:
                 checks["prices"] = ("ok", "")
+        # Smart heating: calendar, prices for the boost, presence question
+        if s["smart_enabled"]:
+            if s["away_calendar"] and self.hass.states.get(s["away_calendar"]) is None:
+                checks["calendar"] = ("warning", f"{s['away_calendar']} does not exist")
+            elif self.events_error:
+                checks["calendar"] = ("warning", f"Calendar could not be read: {self.events_error}")
+            else:
+                checks["calendar"] = ("ok", "")
+            if s["boost_price_enabled"] and self.smart_plan is not None and not self.smart_plan.get("prices"):
+                checks["smart_prices"] = ("warning", f"No prices for the boost in {s['price_entity']}.{s['price_attribute']}")
+            else:
+                checks["smart_prices"] = ("ok", "")
+        if s["presence_enabled"]:
+            if not presence_logic.people(s["presence_people"]):
+                checks["presence"] = ("warning", "Presence question on, but no people set")
+            elif self.presence.get("error"):
+                checks["presence"] = ("warning", self.presence["error"])
+            else:
+                checks["presence"] = ("ok", "")
         return checks
 
     async def _async_watchdog(self, readings: dict[str, Reading], ts: float) -> None:
@@ -774,6 +877,154 @@ class Controller:
         }, retain=True)
         await self._async_mqtt("watchdog", d["watchdog"], retain=True)
         await self._async_mqtt("heartbeat", {"time": d["updated"]}, retain=False)
+
+    # ----------------------------------------------------------------------------- smart heating
+
+    def _smart_view(self, smart, now: datetime) -> dict:
+        upcoming = [
+            {"start": a.isoformat(), "end": b.isoformat(), "title": t}
+            for a, b, t in sorted(self.events)
+            if b > now and self.s["away_word"].lower() in (t or "").lower()
+        ][:10]
+        return {
+            "enabled": self.s["smart_enabled"],
+            "result": asdict(smart) if smart else None,
+            "plan": [[_iso(a), _iso(b), round(p, 4)] for a, b, p in (self.smart_plan or {}).get("slots", [])],
+            "ramp": list(self.ramp) if self.ramp else None,
+            "away_events": upcoming,
+            "calendar_error": self.events_error,
+        }
+
+    async def async_refresh_calendar(self) -> None:
+        """Calendar events of the last month until two months ahead."""
+        entity_id = self.s["away_calendar"]
+        if not entity_id:
+            self.events, self.events_error = [], None
+            return
+        now = dt_util.now()
+        try:
+            response = await self.hass.services.async_call(
+                "calendar", "get_events",
+                {"entity_id": entity_id, "start_date_time": (now - timedelta(days=31)).isoformat(),
+                 "end_date_time": (now + timedelta(days=62)).isoformat()},
+                blocking=True, return_response=True,
+            )
+            events = []
+            for e in (response or {}).get(entity_id, {}).get("events", []):
+                start, end = self._event_time(e.get("start")), self._event_time(e.get("end"))
+                if start and end:
+                    events.append((start, end, e.get("summary") or ""))
+            self.events, self.events_error = events, None
+        except Exception as err:  # noqa: BLE001 - reported by the watchdog
+            self.events_error = str(err) or type(err).__name__
+
+    @staticmethod
+    def _event_time(value) -> datetime | None:
+        """Event start / end: a date (all-day event, local midnight) or a date and time."""
+        if not value:
+            return None
+        if len(str(value)) == 10:
+            d = dt_util.parse_date(str(value))
+            return dt_util.start_of_local_day(d) if d else None
+        t = dt_util.parse_datetime(str(value))
+        return dt_util.as_local(t) if t else None
+
+    async def async_ask_presence(self) -> None:
+        """Ask every person whether they will be at home tomorrow."""
+        s = self.s
+        names = presence_logic.people(s["presence_people"])
+        if not s["presence_enabled"] or not names:
+            return
+        tomorrow = (dt_util.now() + timedelta(days=1)).date().isoformat()
+        self.presence = {**self.presence, "date": tomorrow, "answers": {}, "asked": dt_util.now().isoformat(), "error": None}
+        for name in names:
+            question = s["presence_question"].replace("{person}", name)
+            if s["presence_mqtt"]:
+                await self._async_mqtt("presence/question", {"person": name, "question": question, "date": tomorrow},
+                                       retain=False)
+            if s["presence_notify_service"]:
+                domain, _, service = s["presence_notify_service"].partition(".")
+                try:
+                    await self.hass.services.async_call(domain, service, {"message": question, "title": "Home Heating"},
+                                                        blocking=True)
+                except Exception as err:  # noqa: BLE001 - reported by the watchdog
+                    self.presence["error"] = f"{s['presence_notify_service']} failed: {err}"
+        await self.async_tick()
+
+    async def async_presence_answer(self, person: str, answer) -> str:
+        """An answer: yes / no / no and a number of days. Returns what was understood."""
+        s = self.s
+        names = presence_logic.people(s["presence_people"])
+        name = next((n for n in names if n.lower() == str(person).strip().lower()), None)
+        days = presence_logic.parse(answer)
+        if name is None:
+            result = f"unknown person {person!r} (people: {', '.join(names) or 'none set'})"
+        elif days is None:
+            result = f"answer {answer!r} not understood: use yes, no, or no and a number of days"
+        else:
+            if not self.presence.get("date"):
+                self.presence["date"] = (dt_util.now() + timedelta(days=1)).date().isoformat()
+            self.presence["answers"] = {**self.presence.get("answers", {}), name: days}
+            result = f"{name}: {'home' if days == 0 else f'away {days} day(s)'} from {self.presence['date']}"
+            await self._async_create_away_event()
+        await self._async_mqtt("presence/status", {"result": result, **self.presence}, retain=True)
+        await self.async_tick()
+        return result
+
+    async def _async_create_away_event(self) -> None:
+        """Everybody is away: add the away period to the calendar, once per date."""
+        s = self.s
+        names = presence_logic.people(s["presence_people"])
+        days = presence_logic.all_away(self.presence.get("answers", {}), names)
+        date = self.presence.get("date")
+        if not days or not date or date in self.presence.get("created", []) or not s["away_calendar"]:
+            return
+        start = dt_util.parse_date(date)
+        try:
+            await self.hass.services.async_call(
+                "calendar", "create_event",
+                {"entity_id": s["away_calendar"], "summary": f"{s['away_word']} (from the answers)",
+                 "description": ", ".join(f"{n}: {d} day(s)" for n, d in self.presence["answers"].items()),
+                 "start_date": start.isoformat(), "end_date": (start + timedelta(days=days)).isoformat()},
+                blocking=True,
+            )
+            self.presence["created"] = [*self.presence.get("created", [])[-30:], date]
+            await self.async_refresh_calendar()
+        except Exception as err:  # noqa: BLE001 - reported by the watchdog
+            self.presence["error"] = f"could not add the away period to {s['away_calendar']}: {err}"
+
+    async def _async_subscribe_answers(self) -> None:
+        """Answers on MQTT: <base>/presence/answer {"person", "answer"} or <base>/presence/answer/<person> "no 3"."""
+        if self._mqtt_unsub:
+            self._mqtt_unsub()
+            self._mqtt_unsub = None
+        s = self.s
+        if not (s["presence_enabled"] and s["presence_mqtt"] and "mqtt" in self.hass.config.components):
+            return
+        from homeassistant.components import mqtt  # noqa: PLC0415
+
+        base = f"{s['mqtt_base_topic'].rstrip('/')}/presence/answer"
+
+        async def received(msg) -> None:
+            person, answer = None, msg.payload
+            if msg.topic.startswith(base + "/"):
+                person = msg.topic[len(base) + 1:]
+            else:
+                try:
+                    data = json.loads(msg.payload)
+                    person, answer = data.get("person"), data.get("answer")
+                except (ValueError, AttributeError):
+                    _LOGGER.warning("Presence answer not understood: %s", msg.payload)
+                    return
+            await self.async_presence_answer(person, answer)
+
+        try:
+            self._mqtt_unsub = await mqtt.async_subscribe(self.hass, f"{base}/#", received)
+            unsub_plain = await mqtt.async_subscribe(self.hass, base, received)
+            first = self._mqtt_unsub
+            self._mqtt_unsub = lambda: (first(), unsub_plain())
+        except Exception as err:  # noqa: BLE001 - MQTT down must not stop the control
+            self.presence["error"] = f"MQTT subscribe failed: {err}"
 
     # ----------------------------------------------------------------------------- services
 

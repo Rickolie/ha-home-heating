@@ -26,6 +26,24 @@
     "plan_prices": {
       "name": "Plan cheapest prices",
       "description": "Make the plan for heating the boiler on the cheapest prices again."
+    },
+    "presence_answer": {
+      "name": "Presence answer",
+      "description": "An answer to 'Will you be at home tomorrow?': yes, no, or no and a number of days.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "Name as set in Smart heating."
+        },
+        "answer": {
+          "name": "Answer",
+          "description": "yes, no, or no and a number of days (no 3)."
+        }
+      }
+    },
+    "ask_presence": {
+      "name": "Ask presence",
+      "description": "Send the presence question now."
     }
   }
 }

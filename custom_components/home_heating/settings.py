@@ -161,6 +161,88 @@ SECTIONS = [
         ],
     },
     {
+        "id": "smart",
+        "title": "Smart heating",
+        "help": (
+            "Smart heating chooses a target inside temperature; the heat pump feedforward turns it into the water "
+            "temperature: the history curve for that inside temperature, or your lookup table shifted for it. "
+            "In this order:\n"
+            "- Away: an event in the calendar whose title contains the away word is running. The longer the away "
+            "period, the lower the temperature. On the day you leave you are still home in the morning: until the "
+            "leave time it stays at least the set temperature.\n"
+            "- Boost: during the cheapest hours of the day or with enough expected solar power, or when the COP "
+            "will be clearly lower in a few hours (colder forecast): heat the house up to the boost temperature now.\n"
+            "- Otherwise the normal inside temperature. After a boost or away period the target goes back to it, "
+            "so the water temperature goes down again.\n\n"
+            "The water temperature rises at most 'Raise the water temperature at most' per hour, so the COP does "
+            "not drop because of a sudden jump. Lowering is immediate.\n\n"
+            "Presence question: every evening each person gets 'Will you be at home tomorrow?' via MQTT (for "
+            "Node-RED / Signal) and/or a notify service. Answers: yes, no (1 day), or no and a number of days "
+            "(e.g. 'no 3'), back via MQTT topic <base>/presence/answer {\"person\": \"Rick\", \"answer\": \"no 3\"} "
+            "or the action home_heating.presence_answer. When everybody is away, the away period is added to the "
+            "calendar. You can also add away events to the calendar yourself."
+        ),
+        "fields": [
+            {"key": "smart_enabled", "type": "bool", "default": False, "label": "Smart heating"},
+            {"key": "smart_normal_temp", "type": "number", "default": 20, "min": 14, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "Normal inside temperature"},
+            {"key": "table_inside_temp", "type": "number", "default": 20, "min": 14, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "Your lookup table is for inside temperature",
+             "help": "With the manual heating curve: the table is shifted for other targets, by (1 - slope of the "
+             "table) °C water per °C inside."},
+            {"key": "water_ramp_per_hour", "type": "number", "default": 2, "min": 0, "max": 20, "step": 0.5, "unit": "°C/h",
+             "label": "Raise the water temperature at most",
+             "help": "Per hour, so the heat pump stays efficient. 0: no limit. Lowering is always immediate."},
+            {"key": "boost_temp", "type": "number", "default": 22, "min": 18, "max": 24, "step": 0.5, "unit": "°C",
+             "label": "Boost inside temperature"},
+            {"key": "boost_price_enabled", "type": "bool", "default": True, "label": "Boost during the cheapest hours",
+             "help": "Uses the price sensor of the Boiler tab."},
+            {"key": "boost_price_hours", "type": "number", "default": 3, "min": 0.25, "max": 12, "step": 0.25, "unit": "h",
+             "label": "Cheapest hours per day"},
+            {"key": "boost_solar_enabled", "type": "bool", "default": True, "label": "Boost with solar power"},
+            {"key": "boost_solar_threshold", "type": "number", "default": 2500, "min": 0, "max": 20000, "step": 100,
+             "unit": "W", "label": "Expected solar power next hour above"},
+            {"key": "boost_cop_enabled", "type": "bool", "default": True, "label": "Boost before the COP drops",
+             "help": "Needs the learned curves (History) and the outside temperature forecast."},
+            {"key": "boost_cop_hours", "type": "number", "default": 6, "min": 1, "max": 24, "step": 1, "unit": "h",
+             "label": "Look ahead"},
+            {"key": "boost_cop_drop", "type": "number", "default": 0.4, "min": 0.1, "max": 3, "step": 0.05,
+             "label": "When the COP will be lower by at least"},
+            {"key": "away_calendar", "type": "entity", "domains": ["calendar"], "default": "",
+             "label": "Away calendar",
+             "help": "Create a Local Calendar once (Settings → Devices & services → Add integration → Local "
+             "Calendar), e.g. 'Home Heating', and choose it here."},
+            {"key": "away_word", "type": "text", "default": "Away", "label": "Away events contain"},
+            {"key": "away_short_temp", "type": "number", "default": 18, "min": 10, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "Away temperature (short)",
+             "help": "Away for less than the 'medium' number of days, e.g. one night."},
+            {"key": "away_mid_days", "type": "number", "default": 3, "min": 1, "max": 60, "step": 1, "unit": "days",
+             "label": "Medium away from"},
+            {"key": "away_mid_temp", "type": "number", "default": 16, "min": 10, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "Away temperature (medium)"},
+            {"key": "away_long_days", "type": "number", "default": 14, "min": 2, "max": 120, "step": 1, "unit": "days",
+             "label": "Long away from"},
+            {"key": "away_long_temp", "type": "number", "default": 14, "min": 8, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "Away temperature (long)"},
+            {"key": "leave_min_enabled", "type": "bool", "default": True, "label": "Warm in the morning of the day you leave"},
+            {"key": "leave_min_temp", "type": "number", "default": 19, "min": 14, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "Leaving day: at least"},
+            {"key": "leave_time", "type": "time", "default": "09:00", "label": "Leaving day: until",
+             "help": "On the first day of an away period you are still home in the morning: until this time the "
+             "temperature stays at least the value above, then the away temperature."},
+            {"key": "presence_enabled", "type": "bool", "default": False, "label": "Ask every evening who is home tomorrow"},
+            {"key": "presence_people", "type": "text", "default": "", "label": "People",
+             "help": "Names, comma separated. The number of names is the number of people that is asked."},
+            {"key": "presence_time", "type": "time", "default": "20:00", "label": "Ask at"},
+            {"key": "presence_question", "type": "text", "label": "Question",
+             "default": "{person}, will you be at home tomorrow? Answer yes, no, or no and a number of days (no 3)."},
+            {"key": "presence_mqtt", "type": "bool", "default": True, "label": "Send the question on MQTT",
+             "help": "Topic <base>/presence/question with {person, question, date}; Node-RED sends it via Signal."},
+            {"key": "presence_notify_service", "type": "text", "default": "", "label": "Send the question with",
+             "help": "A notify action, e.g. notify.signal. Empty: not used."},
+        ],
+    },
+    {
         "id": "cooling",
         "title": "Cooling",
         "fields": [

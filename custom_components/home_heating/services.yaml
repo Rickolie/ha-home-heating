@@ -2,3 +2,16 @@ recalculate_history:
 refresh_forecast:
 start_legionella:
 plan_prices:
+presence_answer:
+  fields:
+    person:
+      required: true
+      example: Rick
+      selector:
+        text:
+    answer:
+      required: true
+      example: no 3
+      selector:
+        text:
+ask_presence:

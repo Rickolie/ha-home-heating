@@ -150,3 +150,30 @@ def test_history_curve_per_inside_temperature():
     r, _ = run({"curve_source": "History"}, history_fit=HISTORY)
     assert r.curve_source == "History (straight line)"
     assert run({"curve_source": "History"})[0].curve_source == "Manual (history unavailable)"
+
+
+def test_smart_target_shifts_the_lookup_table():
+    # table slope between 0 and +10 °C outside: -1.1 °C per °C -> (1 + 1.1) °C water per °C inside
+    r20, _ = run({"target_inside": 20.0}, outside=5.0)
+    r22, _ = run({"target_inside": 22.0}, outside=5.0)
+    r16, _ = run({"target_inside": 16.0}, outside=5.0)
+    assert r20.water_temp == 32.5 and r22.water_temp == pytest.approx(32.5 + 2 * 2.1, abs=0.05)
+    assert r16.water_temp == pytest.approx(32.5 - 4 * 2.1, abs=0.05)
+    assert r22.details["table_shift"] == pytest.approx(4.2, abs=0.05)
+
+
+def test_smart_target_selects_the_history_curve_and_the_stop_temperature():
+    from logic.model import build
+
+    days = [{"outside_temp_avg": x, "water_target_temp_avg": 38 - 0.6 * x, "cop_avg": 3.5, "power_avg": 800,
+             "inside_temp_avg": None} for x in range(-8, 16)]
+    m = build(days)
+    r, _ = run({"curve_source": "History", "history_inside_setpoint": 20.0, "target_inside": 22.0}, outside=5.0,
+               history_model=m)
+    assert r.curve_source == "History (22 °C inside)"
+    # simple day schedule: boosting to 22 °C, it does not stop at 21 °C inside
+    s = {"simple_outside_temp": 5, "target_inside": 22.0, "simple_min_hours": 0}
+    assert run(s, inside=21.5)[0].demand == "heat"
+    assert run(s, inside=22.0)[0].demand == "off"
+    # at the normal temperature the own stop temperature counts (21 °C)
+    assert run({**s, "target_inside": 20.0}, inside=21.0)[0].demand == "off"

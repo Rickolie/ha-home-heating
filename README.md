@@ -18,6 +18,12 @@ It replaces a set of Node-RED flows (heat pump history, feedforward and boiler) 
 - Doorstroomboiler: optional. On below a set boiler temperature, unless the element heats. Never both on; switching off always happens one second before switching on.
 - Heat exchanger valve: open when the CV water is warmer than the boiler, closed otherwise.
 
+**Smart heating**: chooses a target inside temperature, which the feedforward turns into the water temperature (the history curve for that inside temperature, or the lookup table shifted).
+- Away (a Local Calendar): the longer away, the lower (default 18 / 16 / 14 °C for short / from 3 days / from 14 days). On the day you leave it stays at least 19 °C until 09:00.
+- Boost to 22 °C during the cheapest hours of the day, with enough expected solar power, or before the COP drops (colder forecast in a few hours).
+- The water temperature rises at most 2 °C per hour (settable), so the COP does not drop by a jump.
+- Presence question every evening per person: "Will you be at home tomorrow?" via MQTT and/or a notify service. When everybody is away, the away period is added to the calendar.
+
 **Ventilation boost**: maximum ventilation when it is warmer than the set value outside (default 10 °C), but cooler outside than inside, and warm inside (default 22 °C). Back to normal afterwards (for a fan: the speed it had before).
 
 **History**: daily averages of outside temperature, water target temperature, power, energy and COP (COP 0 excluded), only for days on which the heat pump was used. Uses the exact state history plus the long-term statistics, so all history is used. Gives the History heating curve, the expected power and COP per outside temperature, and a table per °C.
@@ -56,7 +62,12 @@ Published through the MQTT integration of Home Assistant (base topic configurabl
 | `home_heating/status` | yes | main decisions (heat pump, ventilation, boiler) |
 | `home_heating/heartbeat` | no | every run, to detect that Home Assistant or the integration stopped |
 
-The same alerts are fired as the Home Assistant event `home_heating_alert`.
+| `home_heating/presence/question` | no | `{person, question, date}`: send it to that person (Signal, Telegram) |
+| `home_heating/presence/answer` | – | publish `{"person": "Rick", "answer": "no 3"}`: yes / no / no and a number of days |
+| `home_heating/presence/answer/<person>` | – | publish the answer as plain text, e.g. `nee 5` |
+| `home_heating/presence/status` | yes | the answers so far and what was understood |
+
+The same alerts are fired as the Home Assistant event `home_heating_alert`. Answers can also be given with the action `home_heating.presence_answer` (person, answer), which returns what was understood.
 
 `examples/node-red-alerts.json` is a Node-RED flow that forwards the alerts to Telegram, and warns when the heartbeat stops for 5 minutes. Set your chat id in its *Settings* node; for Signal, replace the Telegram sender by your Signal node.
 
