@@ -48,7 +48,7 @@ def test_limits():
 
 def test_history_curve_and_fallback():
     r, _ = run({"curve_source": "History"}, history_fit=HISTORY)
-    assert (r.curve_source, r.water_temp, r.expected_power, r.expected_cop) == ("History", 37, 500, 3.75)
+    assert (r.curve_source, r.water_temp, r.expected_power, r.expected_cop) == ("History (straight line)", 37, 500, 3.75)
     r, _ = run({"curve_source": "History"})
     assert (r.curve_source, r.water_temp) == ("Manual (history unavailable)", 27)
 
@@ -117,3 +117,36 @@ def test_cooling_min_water_and_current_temperature():
     assert (r.mode, r.water_temp) == ("Cooling", pytest.approx(19.3, abs=0.05))
     assert run({"cooling_enabled": True, "cooling_min_water": 21}, outside=24.0)[0].water_temp == 21
     assert run({"cooling_enabled": False}, outside=30.0)[0].mode != "Cooling"
+
+
+def test_simple_schedule_heats_at_least_the_minimum_time():
+    s = {"simple_outside_temp": 5, "simple_stop_inside_temp": 21, "simple_min_hours": 2}
+    start = NOW.replace(hour=9, minute=30)
+    s["simple_start_time"] = "09:30"
+    # one hour after the start: warm enough inside, but it heats at least 2 hours
+    r, state = run(s, inside=21.5)
+    assert (r.mode, r.demand, r.details["simple_heated_hours"]) == ("Simple", "heat", 1.0)
+    assert state.stopped_day is None
+    # after 2 hours: stops for the day
+    r, state = run(s, state, now=start + timedelta(hours=2, minutes=1), inside=21.5)
+    assert r.demand == "off" and state.stopped_day == heating_day(NOW, "09:30")
+    # 0: stops at once
+    assert run({**s, "simple_min_hours": 0}, inside=21.5)[0].demand == "off"
+
+
+def test_history_curve_per_inside_temperature():
+    from logic.model import build
+
+    days = [{"outside_temp_avg": x, "water_target_temp_avg": 38 - 0.6 * x, "cop_avg": 3.5 + 0.05 * x,
+             "power_avg": 900 - 30 * x, "inside_temp_avg": None} for x in range(-8, 16)]
+    m = build(days)
+    r20, _ = run({"curve_source": "History", "history_inside_setpoint": 20.0}, outside=5.0, history_model=m)
+    r22, _ = run({"curve_source": "History", "history_inside_setpoint": 22.0}, outside=5.0, history_model=m)
+    assert r20.curve_source == "History (20 °C inside)" and r20.water_temp == 35.0
+    assert r22.water_temp == pytest.approx(35.0 + 2 * 1.6, abs=0.15)  # estimated: (1 - slope) per °C inside
+    assert r20.expected_power == 750 and r20.expected_cop == pytest.approx(3.75, abs=0.01)
+    assert r22.expected_cop < r20.expected_cop
+    # without a model: the straight line, without anything: the lookup table
+    r, _ = run({"curve_source": "History"}, history_fit=HISTORY)
+    assert r.curve_source == "History (straight line)"
+    assert run({"curve_source": "History"})[0].curve_source == "Manual (history unavailable)"

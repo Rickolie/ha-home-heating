@@ -76,7 +76,9 @@ SENSORS = [
     ),
     Description(
         "history", "Heat pump history", lambda d: _history(d).get("days_used"),
-        lambda d: {**{k: v for k, v in _history(d).items() if k != "days_used"}, "error": d.get("history_error")},
+        # without the model tables: too large for the recorder, they are on the History tab
+        lambda d: {**{k: v for k, v in _history(d).items() if k not in ("days_used", "model")},
+                   "error": d.get("history_error")},
         "days", icon="mdi:history",
     ),
     Description("history_water_slope", "History water slope", lambda d: _water_fit(d).get("slope"), unit="°C/°C",

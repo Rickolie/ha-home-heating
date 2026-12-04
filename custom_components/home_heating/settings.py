@@ -94,6 +94,9 @@ SECTIONS = [
              "label": "Use the current temperature when the forecast is older than"},
             {"key": "curve_source", "type": "select", "options": ["Manual", "History"], "default": "Manual",
              "label": "Heating curve"},
+            {"key": "history_inside_setpoint", "type": "select", "label": "Inside temperature for the history curve",
+             "options": [14 + 0.5 * i for i in range(17)], "default": 20.0, "unit": "°C",
+             "help": "Only with heating curve History: the learned curve for this inside temperature (History tab)."},
             {"key": "heating_table", "type": "table", "label": "Manual heating curve (lookup table)",
              "default": [{"outside": -20, "water": 50}, {"outside": -10, "water": 44}, {"outside": 0, "water": 38},
                          {"outside": 10, "water": 27}, {"outside": 20, "water": 18}],
@@ -127,10 +130,10 @@ SECTIONS = [
             "- The average is the measured average of the last 24 hours. With Outside temperature set to Forecast "
             "on the Heat pump tab, it is the average forecast of the next 'Average over the next' hours.\n"
             "- From 'Start heating at', the heat pump heats at 'Water temperature'.\n"
-            "- It keeps heating until the inside temperature reaches 'Stop at inside temperature'. Then it is off "
-            "for the rest of the day, until the next start time.\n"
-            "- How long it heats is not fixed: it depends on how cold the house is. When it is already warm enough "
-            "inside at the start time, it does not heat that day.\n"
+            "- It heats at least 'Heat at least' hours, also when it is already warm enough inside.\n"
+            "- After that it keeps heating until the inside temperature reaches 'Stop at inside temperature'. Then "
+            "it is off for the rest of the day, until the next start time.\n"
+            "- How long it heats beyond the minimum is not fixed: it depends on how cold the house is.\n"
             "- Without an inside temperature it keeps heating; the watchdog warns about that.\n\n"
             "The Status tab shows mode 'Simple' and whether the heat pump is heating or off for today."
         ),
@@ -146,6 +149,10 @@ SECTIONS = [
              "help": "Only with Outside temperature set to Forecast on the Heat pump tab."},
             {"key": "simple_start_time", "type": "time", "default": "00:00", "label": "Start heating at",
              "help": "Start of the heating day. Before this time the previous day still counts."},
+            {"key": "simple_min_hours", "type": "number", "default": 2, "min": 0, "max": 12, "step": 0.5, "unit": "h",
+             "label": "Heat at least",
+             "help": "After the start time it heats at least this long, also when it is already warm enough inside. "
+             "0: stop as soon as the inside temperature is reached."},
             {"key": "simple_stop_inside_temp", "type": "number", "default": 21, "min": 15, "max": 25, "step": 0.1,
              "unit": "°C", "label": "Stop at inside temperature",
              "help": "Off for the rest of the day once the inside temperature reaches this."},
@@ -252,12 +259,21 @@ SECTIONS = [
             "state class have those.\n"
             "- A day only counts when the data covers enough of it, and when the heat pump was used: at least "
             "'Day used from' of energy, and power above 'Heat pump running above' at some point. Today never counts.\n\n"
-            "Result, on the Status tab and in sensor.home_heating_heat_pump_history:\n"
-            "- A straight line per value against the outside temperature: water temperature = slope × outside "
-            "temperature + intercept. This is the History heating curve you can choose on the Heat pump tab "
-            "instead of your lookup table.\n"
-            "- The expected power and COP at the current outside temperature.\n"
-            "- Averages, and a table with the averages per whole °C outside temperature.\n\n"
+            "Result, in the graphs above:\n"
+            "- A curve of the water temperature against the outside temperature: a third degree polynomial when "
+            "there is enough data (at least 10 days over 6 °C outside), else a straight line. Beyond the outside "
+            "temperatures in the data it continues as a straight line.\n"
+            "- A curve per inside temperature, 14 to 22 °C in steps of 0.5. How much warmer the water must be per "
+            "°C warmer inside is learned from days with different inside temperatures (needs the inside "
+            "temperature input, at least 20 days and some variation). Until then it is estimated from the heat "
+            "loss: (1 - slope of the curve) °C water per °C inside.\n"
+            "- The COP per outside temperature for each inside temperature: warmer water lowers the COP. Learned "
+            "from the days as well, estimated at 2.5 % per °C until there is enough data.\n"
+            "- The History heating curve (Heat pump tab) uses the curve of the chosen inside temperature.\n\n"
+            "It is self-learning in the sense that every day adds to the history and the curves follow. Note that "
+            "it learns the water temperature that was used: with the History heating curve it mostly confirms "
+            "itself. The inside temperature makes the difference: the curves per inside temperature show which "
+            "water temperature gave which inside temperature.\n\n"
             "Use 'Recalculate history' on the Status tab to run it now, for example after changing these settings."
         ),
         "fields": [
@@ -352,8 +368,10 @@ def validate(raw: dict) -> dict:
             elif t == "time":
                 value = _time(value)
             elif t == "select":
+                if isinstance(f["options"][0], (int, float)):
+                    value = float(value)  # numeric options, e.g. 20.5
                 if value not in f["options"]:
-                    raise ValueError(f"must be one of {', '.join(f['options'])}")
+                    raise ValueError(f"must be one of {', '.join(str(o) for o in f['options'])}")
             elif t == "weekday":
                 if value not in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"):
                     raise ValueError("invalid weekday")

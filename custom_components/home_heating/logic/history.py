@@ -7,8 +7,9 @@ Two sources, the exact state history wins:
 - state history: time-weighted, only as far back as the recorder keeps it
 - long-term statistics: hourly mean/min/max, kept forever. Fills in the older days.
 
-Result: averages, a straight line per value (value = slope * outside + intercept, used as the
-History heating curve) and the averages per whole °C outside temperature.
+Result: averages, a straight line per value (value = slope * outside + intercept), the averages per
+whole °C outside temperature, and the model (model.py): third degree curves per inside temperature,
+used as the History heating curve.
 """
 
 from __future__ import annotations
@@ -17,7 +18,9 @@ import math
 from collections import defaultdict
 from datetime import datetime, timedelta, tzinfo
 
-KEYS = ("outside", "water", "power", "cop")
+from . import model as model_logic
+
+KEYS = ("outside", "water", "power", "cop", "inside")
 DAY = 86400
 HOUR = 3600
 
@@ -97,6 +100,7 @@ def days_from_history(history: dict, now: float, tz: tzinfo, s: dict) -> dict:
             "energy": _round(power * 24 / 1000, 2),
             "running_hours": _round(p["running_s"] / HOUR, 1),
             "cop_avg": _round(avg(per["cop"].get(key)), 2),
+            "inside_temp_avg": _round(avg(per["inside"].get(key)), 1),
             "ran": p["running_s"] > 0,
         }
     return days
@@ -138,6 +142,7 @@ def days_from_statistics(statistics: dict, now: float, tz: tzinfo, s: dict) -> d
             "energy": _round(power * 24 / 1000, 2),
             "running_hours": sum(1 for h in p if h[0] > s["min_run_power"]),  # approximation
             "cop_avg": _round(_mean([h[0] for h in cop_hours]), 2),
+            "inside_temp_avg": _round(_mean([h[0] for h in per["inside"].get(key, [])]), 1),
             "ran": any(h[2] is not None and h[2] > s["min_run_power"] for h in p),
         }
     return days
@@ -208,5 +213,7 @@ def calculate(history: dict, statistics: dict, now: float, tz: tzinfo, s: dict) 
             "cop": fit(used, "cop_avg"),
         },
         "curve": curve,
+        # third degree curves per inside temperature, used by the History heating curve
+        "model": model_logic.build(used),
         "days": used,
     }

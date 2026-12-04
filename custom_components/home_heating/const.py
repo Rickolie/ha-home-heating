@@ -1,7 +1,7 @@
 """Constants of Home Heating."""
 
 DOMAIN = "home_heating"
-VERSION = "0.1.7"  # keep equal to manifest.json
+VERSION = "0.1.8"  # keep equal to manifest.json
 NAME = "Home Heating"
 SIGNAL_UPDATE = f"{DOMAIN}_update"
 EVENT_ALERT = f"{DOMAIN}_alert"
@@ -36,6 +36,7 @@ HISTORY_INPUTS = {
     "water": "in_water_target_temp",
     "power": "in_heat_pump_power",
     "cop": "in_cop",
+    "inside": "in_inside_temp",  # for the curves per inside temperature
 }
 
 # Switch entities for the main settings

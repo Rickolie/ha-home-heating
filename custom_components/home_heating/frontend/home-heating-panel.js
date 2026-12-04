@@ -210,7 +210,7 @@ class HomeHeatingPanel extends HTMLElement {
     const water = (hist.fit || {}).water_target_temp || {};
     const history = card("History",
       row("Days used", `${fmt(hist.days_used)} (${fmt(hist.first_day)} – ${fmt(hist.last_day)})`),
-      row("Water curve", water.slope !== undefined ? `${water.slope} × outside + ${water.intercept}` : "–"),
+      row("Water curve", (hist.model ? `${hist.model.degree.water === 3 ? "third degree" : "straight line"}, see the History tab` : water.slope !== undefined ? `${water.slope} × outside + ${water.intercept}` : "–")),
       row("Average COP", fmt((hist.averages || {}).cop_avg)),
       d.history_error ? el("div", { class: "note" }, d.history_error) : null);
 
@@ -236,10 +236,83 @@ class HomeHeatingPanel extends HTMLElement {
   // ------------------------------------------------------------------------------------------ settings
 
   _sectionView(section) {
-    return el("div", { class: "card wide" },
+    const settings = el("div", { class: "card wide" },
       el("h2", {}, section.title),
       section.help ? this._helpText(section.help) : null,
       section.fields.map((f) => this._field(f)));
+    if (section.id !== "history") return settings;
+    return el("div", { class: "stack" }, this._historyView(), settings);
+  }
+
+  // ------------------------------------------------------------------------------------------ history graphs
+
+  _historyView() {
+    const d = this._status || {};
+    const model = (d.history || {}).model;
+    const card = el("div", { class: "card wide" }, el("h2", {}, "Learned curves"));
+    if (!model) {
+      card.append(el("p", { class: "muted" }, d.history_error
+        ? `No curves yet: ${d.history_error}.`
+        : "No curves yet: the history is calculated at start-up and daily."));
+      return card;
+    }
+    if (this._setpoint === undefined) this._setpoint = Number(this._draft.history_inside_setpoint ?? 20);
+    const sp = this._setpoint;
+    const key = sp.toFixed(1);
+    const xs = model.outside;
+    const water = xs.map((x, i) => [x, model.water[key][i]]);
+    const cop = xs.map((x, i) => [x, model.cop[key][i]]).filter(([, y]) => y !== null);
+    const points = d.history_points || [];
+    const near = (p) => p[3] !== null && Math.abs(p[3] - sp) <= 0.25;
+    const table = (this._draft.heating_table || []).map((r) => [r.outside, r.water]);
+
+    const how = (part, what) => part.learned
+      ? `learned from ${part.days} days`
+      : `estimated (${what})`;
+    const insideNote = model.inside_measured
+      ? how(model.inside, "too little difference in inside temperature in the history yet")
+      : "estimated (no inside temperature in the history)";
+
+    card.append(
+      el("div", { class: "setpoint" },
+        el("label", {}, "Inside temperature "),
+        el("select", { onchange: (e) => { this._setpoint = Number(e.target.value); this._renderContent(); } },
+          model.setpoints.map((s) => el("option", { value: s, selected: s === sp }, `${s} °C`))),
+        sp === Number(this._draft.history_inside_setpoint) ? el("span", { class: "muted" }, " (used by the History heating curve)") : null),
+      el("ul", { class: "notes" },
+        el("li", {}, `Water curve: ${model.degree.water === 3 ? "third degree" : "straight line (too little data for third degree)"}, `
+          + `${(d.history || {}).days_used} days, data from ${model.data_range[0]} to ${model.data_range[1]} °C outside; beyond that a straight line.`),
+        el("li", {}, `Inside temperature: ${insideNote}. The history was at ${model.reference_inside} °C inside on average.`),
+        el("li", {}, `COP per °C warmer water: ${how(model.cop_drop, "2.5 % per °C")}.`)),
+      el("h3", {}, "Water temperature"),
+      chart({
+        x: [-20, 25], xLabel: "outside °C", yLabel: "water °C", band: model.data_range,
+        series: [
+          { dots: points.filter((p) => p[1] !== null && !near(p)).map((p) => [p[0], p[1]]), color: "var(--secondary-text-color)", opacity: 0.35 },
+          { dots: points.filter((p) => p[1] !== null && near(p)).map((p) => [p[0], p[1]]), color: "var(--primary-color)", opacity: 0.8 },
+          { line: table, color: "var(--warning-color, #ffa600)", dash: "6 4", label: "your lookup table" },
+          { line: water, color: "var(--primary-color)", width: 3, label: `history curve at ${sp} °C inside` },
+        ],
+      }),
+      el("h3", {}, "COP"),
+      cop.length ? chart({
+        x: [-20, 25], xLabel: "outside °C", yLabel: "COP", band: model.data_range,
+        series: [
+          { dots: points.filter((p) => p[2] !== null).map((p) => [p[0], p[2]]), color: "var(--secondary-text-color)", opacity: 0.35 },
+          { line: cop, color: "var(--success-color, #43a047)", width: 3, label: `COP at ${sp} °C inside` },
+        ],
+      }) : el("p", { class: "muted" }, "No COP data."),
+      el("p", { class: "muted legend-note" }, "Dots: days from the history (coloured: inside temperature within 0.25 °C of the selected one). Shaded: the outside temperatures in the data."),
+      el("h3", {}, `Per outside temperature at ${sp} °C inside`),
+      el("table", { class: "curve-table" },
+        el("tr", {}, el("th", {}, "Outside"), el("th", { class: "value" }, "Water"), el("th", { class: "value" }, "COP"), el("th", { class: "value" }, "Power")),
+        xs.map((x, i) => [x, i]).filter(([x]) => x % 2 === 0).map(([x, i]) => el("tr", {},
+          el("td", {}, `${x} °C`),
+          el("td", { class: "value" }, fmt(model.water[key][i], "°C")),
+          el("td", { class: "value" }, fmt(model.cop[key][i])),
+          el("td", { class: "value" }, fmt(model.power[i], "W"))))),
+    );
+    return card;
   }
 
   // Paragraphs separated by an empty line; lines starting with "- " become a list
@@ -277,7 +350,8 @@ class HomeHeatingPanel extends HTMLElement {
       case "select":
       case "weekday": {
         const options = f.type === "weekday" ? Object.entries(WEEKDAYS) : f.options.map((o) => [o, o]);
-        input = el("select", { onchange: (e) => this._set(f.key, e.target.value) },
+        const numeric = typeof options[0][0] === "number";
+        input = el("select", { onchange: (e) => this._set(f.key, numeric ? Number(e.target.value) : e.target.value) },
           options.map(([v, label]) => el("option", { value: v, selected: v === value }, label)));
         break;
       }
@@ -351,6 +425,59 @@ class HomeHeatingPanel extends HTMLElement {
   }
 }
 
+// ------------------------------------------------------------------------------------------ chart
+
+const SVG = "http://www.w3.org/2000/svg";
+
+function svg(tag, attrs = {}, ...children) {
+  const node = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null) node.setAttribute(k, v);
+  for (const c of children.flat()) if (c) node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return node;
+}
+
+// series: { line: [[x, y]] } or { dots: [[x, y]] }, with color, width, dash, opacity, label
+function chart({ x, series, xLabel, yLabel, band }) {
+  const W = 640, H = 300, L = 46, R = 12, T = 12, B = 34;
+  const ys = series.flatMap((s) => (s.line || s.dots || []).filter(([px]) => px >= x[0] && px <= x[1]).map(([, y]) => y)).filter((y) => y !== null && Number.isFinite(y));
+  if (!ys.length) return el("p", { class: "muted" }, "No data.");
+  let y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const pad = Math.max((y1 - y0) * 0.08, 0.5);
+  y0 = Math.floor(y0 - pad); y1 = Math.ceil(y1 + pad);
+  const sx = (v) => L + ((v - x[0]) / (x[1] - x[0])) * (W - L - R);
+  const sy = (v) => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
+  const grid = [];
+  for (let v = Math.ceil(x[0] / 5) * 5; v <= x[1]; v += 5) {
+    grid.push(svg("line", { x1: sx(v), x2: sx(v), y1: T, y2: H - B, class: "grid" }),
+      svg("text", { x: sx(v), y: H - B + 16, "text-anchor": "middle", class: "tick" }, v));
+  }
+  const step = Math.max(1, Math.ceil((y1 - y0) / 6));
+  for (let v = Math.ceil(y0 / step) * step; v <= y1; v += step) {
+    grid.push(svg("line", { x1: L, x2: W - R, y1: sy(v), y2: sy(v), class: "grid" }),
+      svg("text", { x: L - 6, y: sy(v) + 4, "text-anchor": "end", class: "tick" }, v));
+  }
+  const clip = (pts) => pts.filter(([px, py]) => px >= x[0] && px <= x[1] && py !== null && Number.isFinite(py));
+  const drawn = series.map((s) => {
+    if (s.line) {
+      const pts = clip(s.line);
+      if (pts.length < 2) return null;
+      return svg("polyline", { points: pts.map(([px, py]) => `${sx(px)},${sy(py)}`).join(" "), fill: "none",
+        stroke: s.color, "stroke-width": s.width || 2, "stroke-dasharray": s.dash, "stroke-linejoin": "round" });
+    }
+    return svg("g", { fill: s.color, "fill-opacity": s.opacity ?? 0.6 },
+      clip(s.dots || []).map(([px, py]) => svg("circle", { cx: sx(px), cy: sy(py), r: 3 })));
+  });
+  const shade = band ? svg("rect", { x: sx(Math.max(band[0], x[0])), y: T, width: Math.max(sx(Math.min(band[1], x[1])) - sx(Math.max(band[0], x[0])), 0),
+    height: H - T - B, class: "band" }) : null;
+  const plot = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img" },
+    shade, grid, drawn,
+    svg("text", { x: (L + W - R) / 2, y: H - 4, "text-anchor": "middle", class: "axis" }, xLabel),
+    svg("text", { x: 12, y: (T + H - B) / 2, "text-anchor": "middle", class: "axis", transform: `rotate(-90 12 ${(T + H - B) / 2})` }, yLabel));
+  const legend = el("div", { class: "legend" }, series.filter((s) => s.label).map((s) =>
+    el("span", {}, el("i", { style: `border-top: ${s.width || 2}px ${s.dash ? "dashed" : "solid"} ${s.color}` }), s.label)));
+  return el("div", { class: "chart-wrap" }, plot, legend);
+}
+
 const STYLE = `
   :host { display: block; background: var(--primary-background-color); color: var(--primary-text-color); min-height: 100vh;
     font-family: var(--paper-font-body1_-_font-family, Roboto, sans-serif); }
@@ -391,6 +518,18 @@ const STYLE = `
   button.primary { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
   .entity-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
   .created { font-size: 13px; }
+  .stack { display: flex; flex-direction: column; gap: 16px; }
+  h3 { font-size: 14px; font-weight: 500; margin: 16px 0 6px; }
+  .setpoint { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .notes { color: var(--secondary-text-color); font-size: 13px; padding-left: 20px; margin: 10px 0; }
+  .chart { width: 100%; height: auto; display: block; }
+  .chart .grid { stroke: var(--divider-color); stroke-width: 1; }
+  .chart .band { fill: var(--primary-color); fill-opacity: 0.06; }
+  .chart .tick, .chart .axis { fill: var(--secondary-text-color); font-size: 12px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--secondary-text-color); margin-top: 4px; }
+  .legend i { display: inline-block; width: 22px; margin-right: 6px; vertical-align: middle; }
+  .legend-note { font-size: 12px; }
+  table.curve-table { max-width: 420px; }
   .section-help { color: var(--secondary-text-color); font-size: 14px; line-height: 1.45; margin-bottom: 8px; }
   .section-help p { margin: 0 0 6px; }
   .section-help ul { margin: 0 0 10px; padding-left: 20px; }

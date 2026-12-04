@@ -70,3 +70,13 @@ def test_entity_lists_are_cleaned():
     assert entity_list(list(met)) == []  # a text stored as characters
     assert merged({"weather_temperature_sensors": list(met)})["weather_temperature_sensors"] == []
     assert merged({"in_outside_temp": ["sensor.a", "", "x"]})["in_outside_temp"] == ["sensor.a"]
+
+
+def test_numeric_select_setting():
+    from settings import validate
+
+    assert validate({"history_inside_setpoint": "20.5"}) == {"history_inside_setpoint": 20.5}
+    assert validate({"history_inside_setpoint": 22}) == {"history_inside_setpoint": 22.0}
+    with pytest.raises(ValueError, match="Inside temperature for the history curve"):
+        validate({"history_inside_setpoint": 20.3})
+    assert validate({"simple_min_hours": 2.5}) == {"simple_min_hours": 2.5}

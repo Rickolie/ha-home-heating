@@ -127,8 +127,8 @@ class Controller:
         await self._async_prefill_outside()
         await self.async_refresh_forecast()
         await self.async_tick()
-        if self.history is None:
-            self.hass.async_create_background_task(self.async_recalculate_history(), "home_heating history")
+        # always at start-up: the stored result has no list of days (graphs) and may be from long ago
+        self.hass.async_create_background_task(self.async_recalculate_history(), "home_heating history")
 
     async def async_stop(self) -> None:
         for unsub in self._unsubs + self._schedule_unsubs:
@@ -369,6 +369,7 @@ class Controller:
                 now=now, outside=outside, outside_avg_24h=outside_avg, inside=inside,
                 forecast=self.forecast, forecast_fetched=self.forecast_fetched,
                 history_fit=(self.history or {}).get("fit"),
+                history_model=(self.history or {}).get("model"),
             ),
             s, self.ff_state,
         )
@@ -419,6 +420,11 @@ class Controller:
             "boiler": {**asdict(boiler), "legionella": self.boiler_state.legionella, "holiday": holiday,
                        "price_plan": self._plan_view()},
             "history": {k: v for k, v in (self.history or {}).items() if k != "days"} or None,
+            # the days as dots for the graphs: [outside, water, COP, inside]
+            "history_points": [
+                [d.get("outside_temp_avg"), d.get("water_target_temp_avg"), d.get("cop_avg"), d.get("inside_temp_avg")]
+                for d in (self.history or {}).get("days") or []
+            ],
             "history_error": self.history_error,
             "forecast": {"points": len(self.forecast or []), "fetched": _iso(self.forecast_fetched),
                          "error": self.forecast_error},
