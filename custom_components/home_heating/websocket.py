@@ -24,6 +24,7 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_save)
     websocket_api.async_register_command(hass, ws_status)
     websocket_api.async_register_command(hass, ws_action)
+    websocket_api.async_register_command(hass, ws_log)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/config"})
@@ -37,7 +38,8 @@ def ws_config(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
         return
     connection.send_result(msg["id"], {
         "sections": settings_mod.SECTIONS,
-        "settings": settings_mod.merged(entry.options),
+        "tabs": settings_mod.TABS,
+        "settings": settings_mod.for_page(settings_mod.merged(entry.options)),
     })
 
 
@@ -55,9 +57,10 @@ async def ws_save(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
     except ValueError as err:
         connection.send_error(msg["id"], "invalid", str(err))
         return
-    options = {**settings_mod.merged(entry.options), **changes}
+    current = settings_mod.merged(entry.options)
+    options = {**current, **settings_mod.keep_secrets(changes, current)}
     hass.config_entries.async_update_entry(entry, options=options)
-    connection.send_result(msg["id"], {"settings": options})
+    connection.send_result(msg["id"], {"settings": settings_mod.for_page(options)})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/status"})
@@ -78,7 +81,7 @@ def ws_status(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
 
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/action",
-    vol.Required("action"): vol.In(["recalculate_history", "refresh_forecast", "start_legionella", "plan_prices"]),
+    vol.Required("action"): vol.In(["recalculate_history", "refresh_forecast", "start_legionella", "plan_prices", "upload"]),
 })
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -93,5 +96,18 @@ async def ws_action(hass: HomeAssistant, connection, msg: dict[str, Any]) -> Non
         "refresh_forecast": c.async_refresh_forecast,
         "start_legionella": c.async_start_legionella,
         "plan_prices": c.async_plan_prices,
+        "upload": c.async_upload,
     }[msg["action"]]()
     connection.send_result(msg["id"], c.status())
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/log"})
+@websocket_api.require_admin
+@callback
+def ws_log(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
+    """The day log: per day the values, the learning variant and the settings used, also as CSV."""
+    entry = _entry(hass)
+    if entry is None:
+        connection.send_error(msg["id"], "not_loaded", "Home Heating is not set up")
+        return
+    connection.send_result(msg["id"], entry.runtime_data.export())

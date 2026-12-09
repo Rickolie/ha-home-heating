@@ -11,6 +11,8 @@ Steps, in this order:
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from itertools import pairwise
@@ -184,7 +186,12 @@ def calculate(inp: FeedforwardInput, s: dict, state: FeedforwardState) -> Feedfo
     if s["curve_source"] == "History" and inp.history_model:
         # learned curve for the chosen inside temperature
         r.curve_source = f"History ({setpoint:g} °C inside)"
-        water = interpolate(model_logic.table(inp.history_model, "water", setpoint), x)
+        # between the curves of the two nearest inside temperatures (steps of 0.5 °C)
+        low = math.floor(setpoint * 2) / 2
+        part = (setpoint - low) / 0.5
+        water = interpolate(model_logic.table(inp.history_model, "water", low), x)
+        if part > 0:
+            water += part * (interpolate(model_logic.table(inp.history_model, "water", low + 0.5), x) - water)
     elif s["curve_source"] == "History" and _line(hist, x) is not None:
         r.curve_source, r.slope, r.intercept = "History (straight line)", hist["slope"], hist["intercept"]
         water = _line(hist, x)
@@ -197,6 +204,9 @@ def calculate(inp: FeedforwardInput, s: dict, state: FeedforwardState) -> Feedfo
             table_slope = (interpolate(table, x + 0.5) - interpolate(table, x - 0.5)) / 1.0
             water += (target - s["table_inside_temp"]) * (1 - table_slope)
             r.details["table_shift"] = round((target - s["table_inside_temp"]) * (1 - table_slope), 1)
+    if s.get("curve_offset"):
+        water += s["curve_offset"]
+        r.details["offset"] = s["curve_offset"]
     r.mode, r.demand = "Curve", "heat"
     r.water_temp = min(max(water, s["min_water_temp"]), s["max_water_temp"])
 

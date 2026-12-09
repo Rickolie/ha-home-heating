@@ -13,12 +13,14 @@ from copy import deepcopy
 TEMP = ["sensor", "input_number", "number"]
 NUMBER_OUT = ["number", "input_number", "climate", "water_heater"]
 
-# Field types: bool, number, text, time, select, weekday, entity (one), entities (master + backups),
-# entity_list (several, no order),
-# table (rows of outside / water)
+# Each section is a card; sections with the same "tab" are shown on one tab of the sidebar page.
+# Field types: bool, number, text, secret (never sent back to the page), time, select, weekday,
+# entity (one), entities (master + backups), entity_list (several, no order), table (rows of outside / water).
+# "requires": the key of a checkbox; the field only works (and is greyed out otherwise) while it is on.
 SECTIONS = [
     {
         "id": "general",
+        "tab": "System",
         "title": "General",
         "help": "Nothing is switched or written until 'Write to devices' is on: compare the decisions with "
         "your current setup first.",
@@ -31,6 +33,7 @@ SECTIONS = [
     },
     {
         "id": "inputs",
+        "tab": "Inputs",
         "title": "Inputs",
         "help": "Per input one or more entities. The first is the master; when it is unavailable the next one "
         "takes over. The watchdog reports unavailable, stale and deviating sensors.",
@@ -77,6 +80,7 @@ SECTIONS = [
     },
     {
         "id": "heat_pump",
+        "tab": "Heat pump",
         "title": "Heat pump feedforward",
         "fields": [
             {"key": "hp_enabled", "type": "bool", "default": False, "label": "Control the heat pump"},
@@ -101,6 +105,9 @@ SECTIONS = [
              "default": [{"outside": -20, "water": 50}, {"outside": -10, "water": 44}, {"outside": 0, "water": 38},
                          {"outside": 10, "water": 27}, {"outside": 20, "water": 18}],
              "help": "Water temperature per outside temperature, linear in between, the end value beyond the table."},
+            {"key": "curve_offset", "type": "number", "default": 0, "min": -5, "max": 5, "step": 0.5, "unit": "°C",
+             "label": "Water temperature offset",
+             "help": "Added to the heating curve (manual or history), not to the simple day schedule or cooling."},
             {"key": "min_water_temp", "type": "number", "default": 15, "min": 10, "max": 45, "step": 0.5, "unit": "°C",
              "label": "Min water temperature"},
             {"key": "max_water_temp", "type": "number", "default": 55, "min": 25, "max": 65, "step": 0.5, "unit": "°C",
@@ -120,6 +127,7 @@ SECTIONS = [
     },
     {
         "id": "simple",
+        "tab": "Heat pump",
         "title": "Simple day schedule",
         "help": (
             "In mild weather the heating curve would ask for a low water temperature all day long. Instead, the "
@@ -162,7 +170,8 @@ SECTIONS = [
     },
     {
         "id": "smart",
-        "title": "Smart heating",
+        "tab": "Smart heating",
+        "title": "Target inside temperature",
         "help": (
             "Smart heating chooses a target inside temperature; the heat pump feedforward turns it into the water "
             "temperature: the history curve for that inside temperature, or your lookup table shifted for it. "
@@ -171,22 +180,16 @@ SECTIONS = [
             "period, the lower the temperature. On the day you leave you are still home in the morning: until the "
             "leave time it stays at least the set temperature.\n"
             "- Work: an event whose title contains the work word: the work temperature.\n"
-            "- Before the end of a work or away period the target rises gradually, at the rate the house warms "
-            "up, so it is back at the normal temperature when you come home.\n"
             "- Boost: during the cheapest hours of the day or with enough expected solar power, or when the COP "
             "will be clearly lower in a few hours (colder forecast): heat the house up to the boost temperature now.\n"
-            "- Otherwise the normal inside temperature. After a boost or away period the target goes back to it, "
-            "so the water temperature goes down again.\n\n"
-            "The water temperature changes gradually: raising at most 'Raise the water temperature at most' per "
-            "hour, so the COP does not drop by a sudden jump, and lowering at most 'Lower the water temperature "
-            "at most', so the compressor runs down instead of stopping and starting again.\n\n"
+            "- Otherwise the normal inside temperature.\n\n"
+            "Change time: every change of the target is gradual. It goes in a straight line to the new value in "
+            "the change time, after you leave and after a boost starts or ends. Before you come home it starts "
+            "the change time earlier, so it is back at normal when you come home. The water temperature follows "
+            "the target, so the compressor runs down and up instead of stopping and restarting hard. Switching "
+            "off, and between heating and cooling, is immediate.\n\n"
             "Days on which smart heating changed the target for more than 10 % of the day (work, boost) are left "
-            "out of the history curves: their daily averages mix two situations.\n\n"
-            "Presence question: every evening each person gets 'Will you be at home tomorrow?' via MQTT (for "
-            "Node-RED / Signal) and/or a notify service. Answers: yes, work (away during working hours, home in "
-            "the evening), no (1 day), or no and a number of days (e.g. 'no 3'), back via MQTT topic <base>/presence/answer {\"person\": \"Rick\", \"answer\": \"no 3\"} "
-            "or the action home_heating.presence_answer. When everybody is away, the away period is added to the "
-            "calendar; when everybody is away or at work, a work period for tomorrow's working hours. You can also add away events to the calendar yourself."
+            "out of the history curves: their daily averages mix two situations."
         ),
         "fields": [
             {"key": "smart_enabled", "type": "bool", "default": False, "label": "Smart heating"},
@@ -196,32 +199,34 @@ SECTIONS = [
              "label": "Your lookup table is for inside temperature",
              "help": "With the manual heating curve: the table is shifted for other targets, by (1 - slope of the "
              "table) °C water per °C inside."},
-            {"key": "water_ramp_per_hour", "type": "number", "default": 2, "min": 0, "max": 20, "step": 0.5, "unit": "°C/h",
-             "label": "Raise the water temperature at most",
-             "help": "Per hour, so the COP does not drop by a jump. 0: no limit."},
-            {"key": "water_lower_per_hour", "type": "number", "default": 1, "min": 0, "max": 20, "step": 0.5,
-             "unit": "°C/h", "label": "Lower the water temperature at most",
-             "help": "Per hour: the compressor runs down instead of stopping and starting again. 0: immediately. "
-             "Switching off, and between heating and cooling, is always immediate."},
-            {"key": "warmup_per_hour", "type": "number", "default": 0.5, "min": 0, "max": 5, "step": 0.1,
-             "unit": "°C/h", "label": "The house warms up about",
-             "help": "Before the end of a work or away period the target rises at this rate, so it is back at the "
-             "normal temperature when you come home. 0: back to normal only at the end."},
+            {"key": "change_hours", "type": "number", "default": 3, "min": 0, "max": 12, "step": 0.5, "unit": "h",
+             "label": "Change time",
+             "help": "How long a change of the target takes: lowering after you leave, warming up before you come "
+             "home, and the start and end of a boost. 0: immediately."},
             {"key": "boost_temp", "type": "number", "default": 22, "min": 18, "max": 24, "step": 0.5, "unit": "°C",
              "label": "Boost inside temperature"},
             {"key": "boost_price_enabled", "type": "bool", "default": True, "label": "Boost during the cheapest hours",
              "help": "Uses the price sensor of the Boiler tab."},
-            {"key": "boost_price_hours", "type": "number", "default": 3, "min": 0.25, "max": 12, "step": 0.25, "unit": "h",
+            {"key": "boost_price_hours", "requires": "boost_price_enabled", "type": "number", "default": 3, "min": 0.25, "max": 12, "step": 0.25, "unit": "h",
              "label": "Cheapest hours per day"},
             {"key": "boost_solar_enabled", "type": "bool", "default": True, "label": "Boost with solar power"},
-            {"key": "boost_solar_threshold", "type": "number", "default": 2500, "min": 0, "max": 20000, "step": 100,
+            {"key": "boost_solar_threshold", "requires": "boost_solar_enabled", "type": "number", "default": 2500, "min": 0, "max": 20000, "step": 100,
              "unit": "W", "label": "Expected solar power next hour above"},
             {"key": "boost_cop_enabled", "type": "bool", "default": True, "label": "Boost before the COP drops",
              "help": "Needs the learned curves (History) and the outside temperature forecast."},
-            {"key": "boost_cop_hours", "type": "number", "default": 6, "min": 1, "max": 24, "step": 1, "unit": "h",
+            {"key": "boost_cop_hours", "requires": "boost_cop_enabled", "type": "number", "default": 6, "min": 1, "max": 24, "step": 1, "unit": "h",
              "label": "Look ahead"},
-            {"key": "boost_cop_drop", "type": "number", "default": 0.4, "min": 0.1, "max": 3, "step": 0.05,
+            {"key": "boost_cop_drop", "requires": "boost_cop_enabled", "type": "number", "default": 0.4, "min": 0.1, "max": 3, "step": 0.05,
              "label": "When the COP will be lower by at least"},
+        ],
+    },
+    {
+        "id": "away",
+        "tab": "Smart heating",
+        "title": "Away and work",
+        "help": "Away and work periods come from a calendar: add events yourself, or let the presence question "
+        "below add them.",
+        "fields": [
             {"key": "away_calendar", "type": "entity", "domains": ["calendar"], "default": "",
              "label": "Away calendar",
              "help": "Create a Local Calendar once (Settings → Devices & services → Add integration → Local "
@@ -245,25 +250,110 @@ SECTIONS = [
             {"key": "away_long_temp", "type": "number", "default": 14, "min": 8, "max": 22, "step": 0.5, "unit": "°C",
              "label": "Away temperature (long)"},
             {"key": "leave_min_enabled", "type": "bool", "default": True, "label": "Warm in the morning of the day you leave"},
-            {"key": "leave_min_temp", "type": "number", "default": 19, "min": 14, "max": 22, "step": 0.5, "unit": "°C",
+            {"key": "leave_min_temp", "requires": "leave_min_enabled", "type": "number", "default": 19, "min": 14, "max": 22, "step": 0.5, "unit": "°C",
              "label": "Leaving day: at least"},
-            {"key": "leave_time", "type": "time", "default": "09:00", "label": "Leaving day: until",
+            {"key": "leave_time", "requires": "leave_min_enabled", "type": "time", "default": "09:00", "label": "Leaving day: until",
              "help": "On the first day of an away period you are still home in the morning: until this time the "
              "temperature stays at least the value above, then the away temperature."},
+        ],
+    },
+    {
+        "id": "presence",
+        "tab": "Smart heating",
+        "title": "Presence question",
+        "help": (
+            "Every evening each person gets 'Will you be at home tomorrow?' via MQTT (for Node-RED / Signal) "
+            "and/or a notify service. Answers: yes, work (away during working hours, home in the evening), no "
+            "(1 day), or no and a number of days (e.g. 'no 3'), back via MQTT topic <base>/presence/answer "
+            "{\"person\": \"Rick\", \"answer\": \"no 3\"} or the action home_heating.presence_answer.\n\n"
+            "When everybody is away, the away period is added to the calendar; when everybody is away or at work, "
+            "a work period for tomorrow's working hours."
+        ),
+        "fields": [
             {"key": "presence_enabled", "type": "bool", "default": False, "label": "Ask every evening who is home tomorrow"},
-            {"key": "presence_people", "type": "text", "default": "", "label": "People",
+            {"key": "presence_people", "requires": "presence_enabled", "type": "text", "default": "", "label": "People",
              "help": "Names, comma separated. The number of names is the number of people that is asked."},
-            {"key": "presence_time", "type": "time", "default": "20:00", "label": "Ask at"},
-            {"key": "presence_question", "type": "text", "label": "Question",
+            {"key": "presence_time", "requires": "presence_enabled", "type": "time", "default": "20:00", "label": "Ask at"},
+            {"key": "presence_question", "requires": "presence_enabled", "type": "text", "label": "Question",
              "default": "{person}, will you be at home tomorrow? Answer yes, work, no, or no and a number of days (no 3)."},
-            {"key": "presence_mqtt", "type": "bool", "default": True, "label": "Send the question on MQTT",
+            {"key": "presence_mqtt", "requires": "presence_enabled", "type": "bool", "default": True, "label": "Send the question on MQTT",
              "help": "Topic <base>/presence/question with {person, question, date}; Node-RED sends it via Signal."},
-            {"key": "presence_notify_service", "type": "text", "default": "", "label": "Send the question with",
+            {"key": "presence_notify_service", "requires": "presence_enabled", "type": "text", "default": "", "label": "Send the question with",
              "help": "A notify action, e.g. notify.signal. Empty: not used."},
         ],
     },
     {
+        "id": "learning",
+        "tab": "Learning",
+        "title": "Learning mode",
+        "help": (
+            "The learning mode tries other values for one thing at a time, alternating per day, so the variants "
+            "get similar weather. Each day is logged with the settings that were used.\n\n"
+            "How it works:\n"
+            "- One experiment at a time: for example the change time 2, 3 and 4 hours. Each day uses the variant "
+            "with the fewest days so far.\n"
+            "- An experiment ends when every variant has 'Days per variant' useful days, or after 'Stop an "
+            "experiment after'. Then the next checked item starts.\n"
+            "- Useful days: for the lowering level and the change time only days with a work or away period; "
+            "for boosts and the curve offset every day. Mild days (less than 3 degree days) do not count: there "
+            "is too little heating to compare.\n"
+            "- Score: electricity cost per degree day (cost divided by how far the outside temperature was below "
+            "the temperature at which heating stops), so cold and mild days can be compared.\n"
+            "- A variant only counts as good when the house was warm on time on at least 80 % of its days: back "
+            "at the normal temperature minus the comfort margin when you come home, and on average during the "
+            "normal hours. That needs the inside temperature input.\n"
+            "- The best variant must be at least 3 % cheaper than your current setting. With 'Use the best "
+            "automatically' it is then saved as your setting, and the next experiment tries values around it.\n\n"
+            "The items below only work while 'Learning mode' is on."
+        ),
+        "fields": [
+            {"key": "learn_enabled", "type": "bool", "default": False, "label": "Learning mode"},
+            {"key": "learn_level", "type": "bool", "default": True, "requires": "learn_enabled",
+             "label": "Try other lowering levels",
+             "help": "Work and away temperatures 1 °C lower, as set, 1 °C higher, and not lowering at all."},
+            {"key": "learn_change", "type": "bool", "default": True, "requires": "learn_enabled",
+             "label": "Try other change times", "help": "The change time 1 hour shorter, as set, 1 hour longer."},
+            {"key": "learn_boost", "type": "bool", "default": True, "requires": "learn_enabled",
+             "label": "Try boosts", "help": "No boosts, boosts as set, and the boost temperature 1 °C higher."},
+            {"key": "learn_curve", "type": "bool", "default": True, "requires": "learn_enabled",
+             "label": "Try a water temperature offset",
+             "help": "The water temperature 1 °C lower, as set, 1 °C higher (Heat pump tab: Water temperature offset)."},
+            {"key": "learn_days", "type": "number", "default": 4, "min": 2, "max": 30, "step": 1, "unit": "days",
+             "requires": "learn_enabled", "label": "Days per variant"},
+            {"key": "learn_max_days", "type": "number", "default": 42, "min": 7, "max": 180, "step": 1, "unit": "days",
+             "requires": "learn_enabled", "label": "Stop an experiment after",
+             "help": "Also when not every variant has enough useful days (for example no work days)."},
+            {"key": "learn_comfort_margin", "type": "number", "default": 0.3, "min": 0, "max": 2, "step": 0.1,
+             "unit": "°C", "requires": "learn_enabled", "label": "Comfort margin",
+             "help": "Warm on time: at least the target minus this."},
+            {"key": "learn_auto_apply", "type": "bool", "default": False, "requires": "learn_enabled",
+             "label": "Use the best automatically",
+             "help": "Off: the results show the best variant, with a button to use it."},
+        ],
+    },
+    {
+        "id": "data",
+        "tab": "Learning",
+        "title": "Data: download and upload",
+        "help": "The day log (one line per day: energy, cost, temperatures, compressor starts and the settings "
+        "used) can be downloaded with the buttons above, and uploaded daily to a private GitHub repository.\n\n"
+        "For the upload: create a private repository on GitHub, and a fine-grained personal access token "
+        "(GitHub → Settings → Developer settings) with access to only that repository and permission "
+        "'Contents: read and write'. Public repositories are refused: the log shows when nobody is home.",
+        "fields": [
+            {"key": "upload_enabled", "type": "bool", "default": False, "label": "Upload daily to GitHub",
+             "help": "After the daily history calculation. Overwrites the files with the whole log."},
+            {"key": "github_repo", "type": "text", "default": "", "requires": "upload_enabled",
+             "label": "Private repository", "help": "owner/name, e.g. Rickolie/home-heating-data"},
+            {"key": "github_token", "type": "secret", "default": "", "requires": "upload_enabled",
+             "label": "Access token", "help": "Stored in Home Assistant; never shown again after saving."},
+            {"key": "github_folder", "type": "text", "default": "home-heating", "requires": "upload_enabled",
+             "label": "Folder in the repository", "help": "days.csv and log.json are written here."},
+        ],
+    },
+    {
         "id": "cooling",
+        "tab": "Heat pump",
         "title": "Cooling",
         "fields": [
             {"key": "cooling_enabled", "type": "bool", "default": False, "label": "Cooling mode"},
@@ -281,6 +371,7 @@ SECTIONS = [
     },
     {
         "id": "ventilation",
+        "tab": "Ventilation",
         "title": "Ventilation",
         "fields": [
             {"key": "vent_enabled", "type": "bool", "default": False, "label": "Ventilation boost"},
@@ -300,6 +391,7 @@ SECTIONS = [
     },
     {
         "id": "boiler",
+        "tab": "Boiler",
         "title": "Boiler",
         "fields": [
             {"key": "boiler_enabled", "type": "bool", "default": False, "label": "Control the boiler"},
@@ -348,6 +440,7 @@ SECTIONS = [
     },
     {
         "id": "history",
+        "tab": "History",
         "title": "History",
         "help": (
             "Learns from your own heat pump how it actually runs at each outside temperature. Once a day, and at "
@@ -404,6 +497,7 @@ SECTIONS = [
     },
     {
         "id": "watchdog",
+        "tab": "System",
         "title": "Watchdog & MQTT",
         "help": "Problems are sent to MQTT (and as a Home Assistant event) so Node-RED can forward them to "
         "Telegram or Signal.",
@@ -423,8 +517,24 @@ SECTIONS = [
     },
 ]
 
+TABS = ["Heat pump", "Smart heating", "Learning", "History", "Boiler", "Ventilation", "Inputs", "System"]
+assert {section["tab"] for section in SECTIONS} == set(TABS)
+
 FIELDS = {f["key"]: f for section in SECTIONS for f in section["fields"]}
 DEFAULTS = {key: f["default"] for key, f in FIELDS.items()}
+
+
+SECRET_MASK = "********"  # shown on the page instead of a saved secret
+
+
+def for_page(values: dict) -> dict:
+    """Settings for the sidebar page: secrets replaced by the mask (or empty when not set)."""
+    return {k: (SECRET_MASK if v else "") if FIELDS.get(k, {}).get("type") == "secret" else v for k, v in values.items()}
+
+
+def keep_secrets(changes: dict, current: dict) -> dict:
+    """The mask coming back from the page means: keep the saved secret."""
+    return {k: current.get(k, "") if FIELDS[k]["type"] == "secret" and v == SECRET_MASK else v for k, v in changes.items()}
 
 
 def defaults() -> dict:
@@ -476,7 +586,7 @@ def validate(raw: dict) -> dict:
                 if "min" in f and value < f["min"] or "max" in f and value > f["max"]:
                     raise ValueError(f"must be between {f['min']:g} and {f['max']:g}")
                 value = int(value) if value.is_integer() and isinstance(f["default"], int) else value
-            elif t in ("text", "entity"):
+            elif t in ("text", "entity", "secret"):
                 value = str(value or "").strip()
             elif t == "time":
                 value = _time(value)

@@ -13,8 +13,10 @@ State that must survive a restart (simple schedule stop, legionella, plans, watc
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
+import re
 from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -22,6 +24,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_track_time_change,
@@ -44,6 +47,7 @@ from .const import (
 from .logic import boiler as boiler_logic
 from .logic import feedforward as ff_logic
 from .logic import history as history_logic
+from .logic import learning as learning_logic
 from .logic import presence as presence_logic
 from .logic import prices as price_logic
 from .logic import smart as smart_logic
@@ -121,9 +125,15 @@ class Controller:
         self.events: list[tuple[datetime, datetime, str]] = []  # calendar events
         self.events_error: str | None = None
         self.smart_plan: dict | None = None  # cheapest hours of the day for the boost
-        self.ramp: tuple | None = None  # (water temperature sent, timestamp, cooling)
-        self.day_log: dict[str, dict] = {}  # date -> seconds at the normal target / in total (smart heating)
+        self.target_state: list | None = None  # the change of the target in progress: [from, to, start]
+        self.day_log: dict[str, dict] = {}  # date -> sums of that day (learning.day_values)
         self._last_tick: float | None = None
+        self._running: bool | None = None  # compressor running at the previous run
+        self._lowered: bool | None = None  # in a work or away period at the previous run
+        self._prices: tuple[float, list] | None = None  # (fetched, price slots)
+        # learning mode
+        self.learning: dict = {"param": None, "run": None, "results": {}}
+        self.upload: dict = {}
         self.presence: dict = {"date": None, "answers": {}, "asked": None, "created": [], "error": None}
         self._mqtt_unsub = None
 
@@ -190,6 +200,8 @@ class Controller:
 
     async def _async_history_time(self, _now=None) -> None:
         await self.async_recalculate_history()
+        if self.s["upload_enabled"]:
+            await self.async_upload()
 
     # ----------------------------------------------------------------------------- store
 
@@ -204,8 +216,9 @@ class Controller:
         self.history = data.get("history")
         self.presence = {**self.presence, **(data.get("presence") or {})}
         self.day_log = data.get("day_log") or {}
-        ramp = data.get("ramp")
-        self.ramp = tuple(ramp) if ramp and len(ramp) == 3 else None
+        self.target_state = data.get("target_state")
+        self.learning = {**self.learning, **(data.get("learning") or {})}
+        self.upload = data.get("upload") or {}
         forecast = data.get("forecast") or {}
         if forecast.get("points"):
             self.forecast = [tuple(p) for p in forecast["points"]]
@@ -223,8 +236,10 @@ class Controller:
             "history": history,
             "forecast": {"points": self.forecast, "fetched": self.forecast_fetched} if self.forecast else None,
             "presence": self.presence,
-            "ramp": list(self.ramp) if self.ramp else None,
+            "target_state": self.target_state,
             "day_log": dict(sorted(self.day_log.items())[-400:]),
+            "learning": self.learning,
+            "upload": self.upload,
         }
 
     # ----------------------------------------------------------------------------- reading
@@ -385,9 +400,10 @@ class Controller:
             self._store.async_delay_save(self._store_data, 30)
 
     async def _async_run(self) -> None:
-        s = self.s
         now = dt_util.now()
         ts = now.timestamp()
+        # learning mode: today's variant changes a few settings
+        s = {**self.s, **self._learning_today(now)}
 
         # 1. Inputs
         readings = {key: self._read(key, ts) for key in INPUTS}
@@ -399,8 +415,9 @@ class Controller:
             self.outside_samples.popleft()
         outside_avg = rolling_average(list(self.outside_samples), ts, 24)
 
-        # 2a. Smart heating: the target inside temperature
+        # 2a. Smart heating: the target inside temperature, changing gradually in the change time
         smart = None
+        used = None
         s_ff = s
         if s["smart_enabled"]:
             self._plan_smart(now)
@@ -415,8 +432,10 @@ class Controller:
                 ),
                 s,
             )
-            s_ff = {**s, "target_inside": smart.target}
-        self._log_day(now, ts, smart)
+            used, self.target_state = smart_logic.follow(self.target_state, smart.target, ts, s["change_hours"])
+            s_ff = {**s, "target_inside": used}
+        else:
+            self.target_state = None
 
         # 2b. Heat pump feedforward (also calculated when control is off, to compare)
         ff = ff_logic.calculate(
@@ -428,7 +447,7 @@ class Controller:
             ),
             s_ff, self.ff_state,
         )
-        self._ramp(ff, ts)
+        self._log_day(now, ts, smart, used, readings, s)
 
         # 2c. Ventilation boost
         if s["vent_enabled"]:
@@ -475,7 +494,8 @@ class Controller:
             "ventilation": {"active": vent_active, "reason": vent_reason},
             "boiler": {**asdict(boiler), "legionella": self.boiler_state.legionella, "holiday": holiday,
                        "price_plan": self._plan_view()},
-            "smart": self._smart_view(smart, now),
+            "smart": self._smart_view(smart, used, now),
+            "learning": self._learning_view(now),
             "presence": {**self.presence, "people": presence_logic.people(s["presence_people"])},
             "history": {k: v for k, v in (self.history or {}).items() if k != "days"} or None,
             # the days as dots for the graphs: [outside, water, COP, inside, power]
@@ -506,17 +526,71 @@ class Controller:
         self.price_plan = price_logic.plan_day(now, s, slots, remaining)
         self.price_plan["prices"] = len(slots)
 
-    def _log_day(self, now: datetime, ts: float, smart) -> None:
-        """Per day: how long smart heating kept the normal target. Days where it lowered or raised it
-        for a large part are left out of the history curves (their averages mix two situations)."""
+    def _day(self, now: datetime) -> dict:
+        today = now.date().isoformat()
+        day = self.day_log.setdefault(today, {})
+        day["date"] = today
+        for key in ("total_s", "normal_s", "lowered_s", "boost_s", "kwh", "cost", "outside_sum", "outside_s",
+                    "inside_sum", "inside_s", "inside_normal_sum", "inside_normal_s"):
+            day.setdefault(key, 0.0)
+        day.setdefault("starts", 0)
+        day.setdefault("returns", [])
+        return day
+
+    def _log_day(self, now: datetime, ts: float, smart, used: float | None, readings: dict[str, Reading],
+                 s: dict) -> None:
+        """Sums per day, for the learning mode and the history: energy, cost, temperatures, compressor
+        starts, how long the target was normal / lowered / boosted, and the settings that were used.
+        Days where smart heating changed the target for a large part are left out of the history curves
+        (their averages mix two situations)."""
+        day = self._day(now)
+        day["settings"] = {k: s.get(k) for k in learning_logic.SNAPSHOT}
+        inside, outside = readings["in_inside_temp"].value, readings["in_outside_temp"].value
+        power = readings["in_heat_pump_power"].value
+        running = power is not None and power > s["min_run_power"]
+        if running and self._running is False:
+            day["starts"] += 1
+        self._running = running
+        strategy = smart.strategy if smart else "normal"
+        lowered = strategy in ("away", "work", "warming up", "leaving")
+        if self._lowered and not lowered and inside is not None:
+            day["returns"].append(round(inside, 2))  # back home: how warm is it?
+        self._lowered = lowered
+
         last, self._last_tick = self._last_tick, ts
         if last is None or ts <= last:
             return
-        seconds = min(ts - last, 3 * self.s["update_interval"])
-        day = self.day_log.setdefault(now.date().isoformat(), {"normal_s": 0.0, "total_s": 0.0})
+        seconds = min(ts - last, 3 * s["update_interval"])
+        normal = used is None or used == s["smart_normal_temp"]
         day["total_s"] += seconds
-        if smart is None or smart.target == self.s["smart_normal_temp"]:
+        if normal:
             day["normal_s"] += seconds
+        if lowered:
+            day["lowered_s"] += seconds
+        elif strategy.startswith("boost"):
+            day["boost_s"] += seconds
+        if power is not None:
+            kwh = max(power, 0) / 1000 * seconds / 3600
+            day["kwh"] += kwh
+            day["cost"] += kwh * self._price_now(ts)
+        if outside is not None:
+            day["outside_sum"] += outside * seconds
+            day["outside_s"] += seconds
+        if inside is not None:
+            day["inside_sum"] += inside * seconds
+            day["inside_s"] += seconds
+            if normal:
+                day["inside_normal_sum"] += inside * seconds
+                day["inside_normal_s"] += seconds
+
+    def _price_now(self, ts: float) -> float:
+        """€ per kWh now: the price sensor (read every 15 minutes), else the fixed price (History tab)."""
+        if self._prices is None or ts - self._prices[0] > 900:
+            self._prices = (ts, self._price_slots() if self.s["price_entity"] else [])
+        for start, end, price in self._prices[1]:
+            if start <= ts < end:
+                return price
+        return self.s["energy_price"]
 
     def mixed_days(self) -> set[str]:
         """Days on which the target differed from normal for more than 10 % of the recorded time."""
@@ -543,27 +617,6 @@ class Controller:
         slots = self._price_slots()
         chosen = price_logic.cheapest(slots, start.timestamp(), end.timestamp(), self.s["boost_price_hours"])
         self.smart_plan = {"date": today, "slots": [[a, b, p] for a, b, p in chosen], "prices": len(slots)}
-
-    def _ramp(self, ff: ff_logic.FeedforwardResult, ts: float) -> None:
-        """Change the water temperature gradually: raising at most water_ramp_per_hour (the COP does not
-        drop by a jump), lowering at most water_lower_per_hour (the compressor runs down instead of
-        stopping). Measured from the previous run. Switching off, and between heating and cooling, is
-        immediate."""
-        if ff.water_temp is None or ff.demand == "off":
-            self.ramp = None
-            return
-        cooling = ff.mode == "Cooling"
-        if self.ramp is not None and len(self.ramp) > 2 and self.ramp[2] == cooling:
-            last, since = self.ramp[0], self.ramp[1]
-            hours = min(max(ts - since, 0), 3 * self.s["update_interval"]) / 3600  # a long gap does not add up
-            up, down = self.s["water_ramp_per_hour"], self.s["water_lower_per_hour"]
-            if up and ff.water_temp > last + up * hours:
-                ff.details["ramp_target"] = ff.water_temp
-                ff.water_temp = round(last + up * hours, 3)
-            elif down and ff.water_temp < last - down * hours:
-                ff.details["ramp_target"] = ff.water_temp
-                ff.water_temp = round(last - down * hours, 3)
-        self.ramp = (ff.water_temp, ts, cooling)
 
     def _plan_view(self) -> dict | None:
         if not self.price_plan:
@@ -908,7 +961,7 @@ class Controller:
 
     # ----------------------------------------------------------------------------- smart heating
 
-    def _smart_view(self, smart, now: datetime) -> dict:
+    def _smart_view(self, smart, used: float | None, now: datetime) -> dict:
         upcoming = [
             {"start": a.isoformat(), "end": b.isoformat(), "title": t}
             for a, b, t in sorted(self.events)
@@ -918,7 +971,8 @@ class Controller:
             "enabled": self.s["smart_enabled"],
             "result": asdict(smart) if smart else None,
             "plan": [[_iso(a), _iso(b), round(p, 4)] for a, b, p in (self.smart_plan or {}).get("slots", [])],
-            "ramp": list(self.ramp) if self.ramp else None,
+            "used_target": used,
+            "change": self.target_state,
             "away_events": upcoming,
             "calendar_error": self.events_error,
         }
@@ -1062,6 +1116,128 @@ class Controller:
             self._mqtt_unsub = lambda: (first(), unsub_plain())
         except Exception as err:  # noqa: BLE001 - MQTT down must not stop the control
             self.presence["error"] = f"MQTT subscribe failed: {err}"
+
+    # ----------------------------------------------------------------------------- learning mode
+
+    def _limit(self) -> float:
+        """Outside temperature at which heating stops, for the degree days."""
+        yearly = ((self.history or {}).get("model") or {}).get("yearly") or {}
+        return yearly.get("heating_limit") or learning_logic.DEFAULT_LIMIT
+
+    def days(self) -> list[dict]:
+        return [self.day_log[d] for d in sorted(self.day_log) if "date" in self.day_log[d]]
+
+    def _learning_today(self, now: datetime) -> dict:
+        """The settings that today's variant changes. The variant is chosen once, at the first run of the day."""
+        s = self.s
+        day = self._day(now)
+        exp = day.get("experiment")
+        if exp is None and s["learn_enabled"]:
+            state, exp, finished = learning_logic.plan_day(self.learning, self.days(), s, day["date"], self._limit())
+            if exp is not None:
+                # a day only counts when the variant was used from the start of the day
+                exp["whole_day"] = now - dt_util.start_of_local_day(now) < timedelta(hours=2)
+                day["experiment"] = exp
+                self.learning.update(state)
+            if finished:
+                self._finish_experiment(finished)
+        if exp is None:
+            return {}
+        if exp.get("stopped") or not s["learn_enabled"] or not s.get(f"learn_{exp['param']}"):
+            exp["stopped"] = True  # switched off during the day: this day does not count
+            return {}
+        return exp["set"]
+
+    def _finish_experiment(self, result: dict) -> None:
+        """Store the result; with 'Use the best automatically' save the best variant as the setting."""
+        variant = next((v for v in result["variants"] if v["label"] == result["best"]), None)
+        result["applied"] = False
+        if self.s["learn_auto_apply"] and variant and not variant["current"] and variant["set"]:
+            options = {**settings_mod.merged(self.entry.options), **variant["set"]}
+            self.hass.config_entries.async_update_entry(self.entry, options=options)
+            result["applied"] = True
+            _LOGGER.info("Learning mode: %s set to %s (%s)", result["title"], result["best"], result["reason"])
+        result["finished"] = dt_util.now().date().isoformat()
+        self.learning.setdefault("results", {})[result["param"]] = result
+
+    def _learning_view(self, now: datetime) -> dict:
+        s = self.s
+        today = self.day_log.get(now.date().isoformat(), {}).get("experiment")
+        param, run = self.learning.get("param"), self.learning.get("run")
+        running = None
+        if s["learn_enabled"] and param in learning_logic.PARAMS and run:
+            running = learning_logic.score(param, run, self.days(), s, self._limit())
+            running["variants_planned"] = [v["label"] for v in learning_logic.variants(param, s)]
+        return {
+            "enabled": s["learn_enabled"],
+            "items": learning_logic.enabled(s),
+            "today": today,
+            "running": running,
+            "results": self.learning.get("results", {}),
+            "days_logged": len(self.day_log),
+            "limit": self._limit(),
+            "upload": self.upload,
+        }
+
+    def export(self) -> dict:
+        """The day log for the download and the upload."""
+        limit = self._limit()
+        rows = []
+        for d in self.days():
+            exp = d.get("experiment") or {}
+            rows.append({**learning_logic.day_values(d, limit), "experiment": exp.get("param"),
+                         "variant": exp.get("label"),
+                         "useful": learning_logic.useful(d, exp["param"], limit) if exp else None,
+                         "warm_on_time": learning_logic.comfort(d, self.s), "settings": d.get("settings") or {}})
+        return {
+            "version": VERSION,
+            "exported": dt_util.now().isoformat(),
+            "heating_limit": limit,
+            "days": rows,
+            "learning": self.learning,
+            "csv": learning_logic.to_csv(self.days(), self.s, limit),
+        }
+
+    async def async_upload(self) -> str:
+        """Upload days.csv and log.json to the private GitHub repository. Public repositories are refused."""
+        s = self.s
+        repo, token = s["github_repo"].strip(), s["github_token"]
+        folder = s["github_folder"].strip("/ ")
+        try:
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+                raise ValueError("set the repository as owner/name")
+            if not token:
+                raise ValueError("no access token")
+            session = async_get_clientsession(self.hass)
+            headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                       "X-GitHub-Api-Version": "2022-11-28"}
+            api = f"https://api.github.com/repos/{repo}"
+            async with session.get(api, headers=headers) as r:
+                if r.status != 200:
+                    raise ValueError(f"repository {repo} not found or no access (HTTP {r.status})")
+                if not (await r.json()).get("private"):
+                    raise ValueError(f"{repo} is public: not uploaded, the log shows when nobody is home")
+            data = self.export()
+            files = {"days.csv": data.pop("csv"), "log.json": json.dumps(data, indent=1, default=str)}
+            for name, content in files.items():
+                url = f"{api}/contents/{folder + '/' if folder else ''}{name}"
+                async with session.get(url, headers=headers) as r:
+                    sha = (await r.json()).get("sha") if r.status == 200 else None
+                body = {"message": f"Home Heating log {dt_util.now().date().isoformat()}",
+                        "content": base64.b64encode(content.encode()).decode()}
+                if sha:
+                    body["sha"] = sha
+                async with session.put(url, headers=headers, json=body) as r:
+                    if r.status not in (200, 201):
+                        raise ValueError(f"writing {name} failed (HTTP {r.status})")
+            message = f"uploaded {len(data['days'])} days to {repo}"
+            self.upload = {"time": dt_util.now().isoformat(), "ok": True, "message": message}
+        except Exception as err:  # noqa: BLE001 - shown on the page, the control goes on
+            message = f"upload failed: {err}"
+            self.upload = {"time": dt_util.now().isoformat(), "ok": False, "message": message}
+            _LOGGER.warning("Home Heating %s", message)
+        await self.async_tick()
+        return message
 
     # ----------------------------------------------------------------------------- services
 

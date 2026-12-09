@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from logic.model import build
 from logic.presence import WORK_DAY, all_away, describe, parse, people, summary
-from logic.smart import SmartInput, decide
+from logic.smart import SmartInput, decide, follow
 from settings import defaults
 
 TZ = ZoneInfo("Europe/Amsterdam")
@@ -108,19 +108,34 @@ def test_work_period_and_warming_up():
     events = [(day(4, 8), day(4, 17), "Work")]
     r = run(now=day(4, 10), events=events)
     assert (r.target, r.strategy) == (18, "work")
-    # 2 °C at 0.5 °C per hour: warming up starts 4 hours before 17:00
-    assert run(now=day(4, 12), events=events).strategy == "work"
-    r = run(now=datetime(2026, 12, 4, 15, 0, tzinfo=TZ), events=events)
-    assert (r.target, r.strategy) == (19, "warming up")
-    r = run(now=datetime(2026, 12, 4, 16, 30, tzinfo=TZ), events=events)
-    assert r.target == 19.75
+    # change time 3 hours: from 14:00 the target is normal again, the follower reaches it at 17:00
+    assert run(now=day(4, 13), events=events).strategy == "work"
+    r = run(now=day(4, 14), events=events)
+    assert (r.target, r.strategy) == (20, "warming up")
     assert run(now=day(4, 18), events=events).strategy == "normal"
-    # no warming up
-    assert run({"warmup_per_hour": 0}, now=day(4, 16), events=events).target == 18
+    # change time 0: back to normal only at the end
+    assert run({"change_hours": 0}, now=day(4, 16), events=events).target == 18
 
 
 def test_away_warms_up_before_coming_home():
     events = [(day(1), day(8, 18), "Away")]  # 7.75 days: 16 °C
     assert run(now=day(8, 9), events=events).target == 16
-    r = run(now=day(8, 14), events=events)  # 4 °C at 0.5 °C per hour: from 10:00
-    assert (r.target, r.strategy) == (18, "warming up")
+    r = run(now=day(8, 15), events=events)
+    assert (r.target, r.strategy) == (20, "warming up")
+
+
+def test_follow_changes_in_the_change_time():
+    t0 = 1_000_000.0
+    value, state = follow(None, 20, t0, 2)
+    assert value == 20
+    value, state = follow(state, 18, t0 + 60, 2)  # new target: starts here
+    assert value == 20
+    value, state = follow(state, 18, t0 + 60 + 3600, 2)
+    assert value == 19
+    # changed again halfway: a new line from 19 to 22, again 2 hours
+    value, state = follow(state, 22, t0 + 60 + 3600, 2)
+    assert value == 19
+    value, state = follow(state, 22, t0 + 60 + 2 * 3600, 2)
+    assert value == 20.5
+    assert follow(state, 22, t0 + 10 * 3600, 2)[0] == 22
+    assert follow(state, 18, t0, 0)[0] == 18  # change time 0: immediately

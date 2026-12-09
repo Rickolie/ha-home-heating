@@ -37,9 +37,37 @@ async def test_dump(hass: HomeAssistant) -> None:
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    await entry.runtime_data.async_tick()
+    c = entry.runtime_data
+    # three weeks of logged days with a learning experiment, for the Learning tab
+    from datetime import date, timedelta  # noqa: PLC0415
+
+    from custom_components.home_heating.logic import learning  # noqa: PLC0415
+
+    s = {**c.s, "learn_enabled": True, "learn_level": False, "learn_boost": False, "learn_curve": False, "learn_days": 3}
+    cost = {"2 h": 0.09, "3 h (as set)": 0.10, "4 h": 0.11}
+    state, days = {}, []
+    for i in range(22):
+        today = (date.today() - timedelta(days=22 - i)).isoformat()
+        state, exp, finished = learning.plan_day(state, days, s, today)
+        if finished:
+            c.learning.setdefault("results", {})[finished["param"]] = {**finished, "finished": today, "applied": False}
+        exp["whole_day"] = True
+        outside = 3 + (i % 5)
+        days.append({"date": today, "total_s": 86400, "normal_s": 57600, "lowered_s": 28800, "boost_s": 0,
+                     "kwh": cost[exp["label"]] * (17 - outside) / 0.3, "cost": cost[exp["label"]] * (17 - outside),
+                     "starts": 4 + i % 3, "outside_sum": outside * 86400, "outside_s": 86400,
+                     "inside_sum": 20.3 * 86400, "inside_s": 86400, "inside_normal_sum": 20.3 * 86400,
+                     "inside_normal_s": 86400, "returns": [20.1], "experiment": exp,
+                     "settings": {**{k: c.s.get(k) for k in learning.SNAPSHOT}, **exp["set"]}})
+    c.day_log = {d["date"]: d for d in days}
+    c.learning.update(state)
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "learn_enabled": True, "learn_days": 3,
+                                                          "learn_level": False, "learn_boost": False, "learn_curve": False})
+    await hass.async_block_till_done()
+    await c.async_tick()
     with open(os.path.join(DUMP, "panel-data.json"), "w") as f:
-        json.dump({"sections": settings.SECTIONS, "settings": settings.merged(entry.options),
+        json.dump({"sections": settings.SECTIONS, "tabs": settings.TABS, "settings": settings.merged(entry.options),
+                   "log": c.export(),
                    "status": entry.runtime_data.status(),
                    "states": {s.entity_id: {"state": s.state, "attributes": dict(s.attributes)} for s in hass.states.async_all()}},
                   f, default=str)

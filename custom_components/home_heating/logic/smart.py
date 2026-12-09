@@ -8,8 +8,8 @@ temperature, or the lookup table shifted). In this order:
    shorter 18 °C. On the day you leave you are still home in the morning: until the leave time
    it stays at least 19 °C.
    Work (calendar): an event whose title contains the work word (default "Work"): the work level.
-   Before the end of an away or work period the target rises gradually, at the rate the house warms
-   up, so it is back at the normal temperature when you come home.
+   The change time before the end of an away or work period the target is already normal again
+   ("warming up"): the follower below then reaches normal exactly when you come home.
 2. Boost to 22 °C:
    - cheap: now is one of the cheapest hours of the day, or the expected solar power next hour is
      above the threshold
@@ -17,6 +17,9 @@ temperature, or the lookup table shifted). In this order:
      it is still efficient
 3. Otherwise the normal inside temperature (20 °C). After a boost or away period the target goes
    back to it, so the water temperature goes down again.
+
+follow(): the target that is actually used moves in a straight line to each new target in the change
+time, so the water temperature changes gradually as well.
 """
 
 from __future__ import annotations
@@ -71,16 +74,26 @@ def _cop(model: dict, setpoint: float, outside: float) -> float | None:
     return interpolate(points, outside) if points else None
 
 
-def _preheat(level: float, normal: float, end: datetime, now: datetime, s: dict) -> float | None:
-    """Target while heating up before the end of a lowered period, or None when it is not time yet.
-    The target rises at the rate the house warms up and reaches normal at the end."""
-    rate = s["warmup_per_hour"]
-    if not rate or level >= normal:
-        return None
-    start = end - timedelta(hours=(normal - level) / rate)
-    if now < start:
-        return None
-    return round(min(level + rate * (now - start).total_seconds() / HOUR, normal), 2)
+def _warming_up(end: datetime, now: datetime, s: dict) -> bool:
+    """Within the change time before the end of a lowered period: back to normal, so the follower
+    reaches normal at the end."""
+    return now >= end - timedelta(hours=s["change_hours"])
+
+
+def follow(state: list | None, requested: float, ts: float, change_hours: float) -> tuple[float, list]:
+    """The target actually used. state = [from, to, start timestamp] of the running change.
+
+    A new requested target starts a new straight line from the current value; it takes change_hours.
+    """
+    if state is None or change_hours <= 0:
+        return requested, [requested, requested, ts]
+    start_value, to, start = state
+    progress = min(max((ts - start) / (change_hours * HOUR), 0.0), 1.0)
+    current = start_value + (to - start_value) * progress
+    if requested != to:
+        start_value, to, start, progress = current, requested, ts, 0.0
+        current = start_value
+    return round(current, 3), [start_value, to, start]
 
 
 def decide(inp: SmartInput, s: dict) -> SmartResult:
@@ -99,9 +112,8 @@ def decide(inp: SmartInput, s: dict) -> SmartResult:
             target = max(level, s["leave_min_temp"])
             return SmartResult(target, "leaving", f"leaving today: at least {s['leave_min_temp']:g} °C until "
                                f"{s['leave_time']}, then {level:g} °C", away)
-        warming = _preheat(level, normal, end, inp.now, s)
-        if warming is not None:
-            return SmartResult(warming, "warming up", f"back home {end:%d-%m %H:%M}: warming up from {level:g} °C", away)
+        if level < normal and _warming_up(end, inp.now, s):
+            return SmartResult(normal, "warming up", f"back home {end:%d-%m %H:%M}: warming up from {level:g} °C", away)
         return SmartResult(level, "away", f"away {days:g} days until {end:%d-%m %H:%M}", away)
 
     # 1b. Work
@@ -110,9 +122,8 @@ def decide(inp: SmartInput, s: dict) -> SmartResult:
         start, end = work
         level = s["work_temp"]
         info = {"start": start.isoformat(), "end": end.isoformat(), "days": 0, "level": level}
-        warming = _preheat(level, normal, end, inp.now, s)
-        if warming is not None:
-            return SmartResult(warming, "warming up", f"home at {end:%H:%M}: warming up from {level:g} °C", info)
+        if level < normal and _warming_up(end, inp.now, s):
+            return SmartResult(normal, "warming up", f"home at {end:%H:%M}: warming up from {level:g} °C", info)
         return SmartResult(level, "work", f"at work until {end:%H:%M}", info)
 
     # 2. Boosts

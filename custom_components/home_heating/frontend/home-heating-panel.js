@@ -33,6 +33,8 @@ class HomeHeatingPanel extends HTMLElement {
     this._settings = null; // saved settings
     this._draft = null; // edited settings
     this._sections = [];
+    this._tabs = [];
+    this._log = null; // day log (Learning tab), loaded when the tab opens
     this._status = {};
     this._message = null;
   }
@@ -59,6 +61,7 @@ class HomeHeatingPanel extends HTMLElement {
     try {
       const config = await this._hass.callWS({ type: "home_heating/config" });
       this._sections = config.sections;
+      this._tabs = config.tabs || [...new Set(config.sections.map((s) => s.tab || s.title))];
       this._settings = config.settings;
       this._draft = structuredClone(config.settings);
       await this._refreshStatus(false);
@@ -113,17 +116,32 @@ class HomeHeatingPanel extends HTMLElement {
     const root = this.shadowRoot;
     root.innerHTML = "";
     root.append(el("style", {}, STYLE));
-    const tabs = [["status", "Status"], ...this._sections.map((s) => [s.id, s.title])];
+    const tabs = [["status", "Status"], ...this._tabs.map((t) => [t, t])];
     root.append(
       el("div", { class: "header" },
         el("div", { class: "title" }, "Home Heating"),
         el("div", { class: "tabs" }, tabs.map(([id, title]) =>
-          el("button", { class: `tab ${this._tab === id ? "active" : ""}`, onclick: () => { this._tab = id; this._render(); } }, title)))),
+          el("button", { class: `tab ${this._tab === id ? "active" : ""}`, onclick: () => this._openTab(id) }, title)))),
       el("div", { class: "message-area" }),
       el("div", { class: "content" }),
     );
     this._renderMessage();
     this._renderContent();
+  }
+
+  _openTab(id) {
+    this._tab = id;
+    if (id === "Learning") this._loadLog();
+    this._render();
+  }
+
+  async _loadLog() {
+    try {
+      this._log = await this._hass.callWS({ type: "home_heating/log" });
+    } catch (err) {
+      this._log = { error: err.message || String(err) };
+    }
+    if (this._tab === "Learning") this._renderContent();
   }
 
   _renderMessage() {
@@ -149,8 +167,15 @@ class HomeHeatingPanel extends HTMLElement {
     if (!content) return;
     content.innerHTML = "";
     if (!this._settings) return;
-    if (this._tab === "status") content.append(this._statusView());
-    else content.append(this._sectionView(this._sections.find((s) => s.id === this._tab)));
+    if (this._tab === "status") {
+      content.append(this._statusView());
+      return;
+    }
+    const cards = [];
+    if (this._tab === "History") cards.push(this._historyView());
+    if (this._tab === "Learning") cards.push(...this._learningView());
+    cards.push(...this._sections.filter((s) => (s.tab || s.title) === this._tab).map((s) => this._sectionView(s)));
+    content.append(el("div", { class: "stack" }, cards));
   }
 
   // ------------------------------------------------------------------------------------------ status
@@ -178,6 +203,7 @@ class HomeHeatingPanel extends HTMLElement {
       row("Water temperature", fmt(ff.water_temp, "°C")),
       row("Heating curve", fmt(ff.curve_source)),
       row("Outside used", `${fmt(ff.outside_temp_used, "°C")} (${fmt(ff.outside_source)})`),
+      ff.details && ff.details.offset ? row("Water temperature offset", fmt(ff.details.offset, "°C")) : null,
       row("Measured outside", fmt(ff.outside_temp, "°C")),
       row("Forecast", ff.forecast_temp === null || ff.forecast_temp === undefined ? "–" : `${fmt(ff.forecast_temp, "°C")} (bias ${fmt(ff.forecast_bias, "°C")})`),
       row("Average for simple schedule", fmt(ff.outside_temp_avg_used, "°C")),
@@ -232,8 +258,8 @@ class HomeHeatingPanel extends HTMLElement {
     const smart = (sm.enabled || (pr.people || []).length) ? card("Smart heating",
       sm.enabled ? row("Target inside", `${fmt(res.target, "°C")} (${fmt(res.strategy)})`) : row("Smart heating", "off"),
       sm.enabled ? el("div", { class: "muted" }, fmt(res.reason)) : null,
-      sm.ramp && ff.details && ff.details.ramp_target !== undefined
-        ? row("Water temperature", `${ff.details.ramp_target > ff.water_temp ? "rising" : "lowering"} slowly to ${fmt(ff.details.ramp_target, "°C")}`) : null,
+      sm.enabled && sm.used_target !== null && sm.used_target !== res.target
+        ? row("Used now", `${fmt(sm.used_target, "°C")}, ${sm.used_target < res.target ? "rising" : "lowering"} gradually`) : null,
       sm.enabled && (sm.plan || []).length
         ? row("Cheapest hours today", sm.plan.map((p) => `${p[0].slice(11, 16)}–${p[1].slice(11, 16)}`).join(", ")) : null,
       (sm.away_events || []).length
@@ -246,7 +272,13 @@ class HomeHeatingPanel extends HTMLElement {
       }).join(", ")) : null,
       pr.error ? el("div", { class: "note" }, pr.error) : null) : null;
 
-    return el("div", { class: "grid" }, watchdog, heat, smart, boiler, inputs, history, actions,
+    const ln = d.learning || {};
+    const learning = ln.enabled ? card("Learning mode",
+      row("Today", ln.today ? `${this._title(ln.today.param)}: ${ln.today.label}${ln.today.stopped ? " (stopped)" : ""}` : "–"),
+      row("Experiment", ln.running ? `${ln.running.title}, since ${ln.running.run}` : "–"),
+      el("div", { class: "muted" }, "Results on the Learning tab.")) : null;
+
+    return el("div", { class: "grid" }, watchdog, heat, smart, learning, boiler, inputs, history, actions,
       el("div", { class: "muted footer" }, `Home Heating ${fmt(d.version)} · updated ${fmt((d.updated || "").slice(11, 19))}`));
   }
 
@@ -258,12 +290,13 @@ class HomeHeatingPanel extends HTMLElement {
   // ------------------------------------------------------------------------------------------ settings
 
   _sectionView(section) {
-    const settings = el("div", { class: "card wide" },
+    // a short help text is shown, a long one can be opened
+    const help = !section.help ? null : section.help.length < 300 ? this._helpText(section.help)
+      : el("details", { class: "how" }, el("summary", {}, "How it works"), this._helpText(section.help));
+    return el("div", { class: "card wide" },
       el("h2", {}, section.title),
-      section.help ? this._helpText(section.help) : null,
+      help,
       section.fields.map((f) => this._field(f)));
-    if (section.id !== "history") return settings;
-    return el("div", { class: "stack" }, this._historyView(), settings);
   }
 
   // ------------------------------------------------------------------------------------------ history graphs
@@ -371,6 +404,92 @@ class HomeHeatingPanel extends HTMLElement {
     return card;
   }
 
+  // ------------------------------------------------------------------------------------------ learning
+
+  _title(param) {
+    return { level: "Lowering level", change: "Change time", boost: "Boosts", curve: "Water temperature offset" }[param] || param;
+  }
+
+  _useVariant(result, label) {
+    const v = result.variants.find((x) => x.label === label);
+    if (!v) return;
+    Object.assign(this._draft, v.set);
+    this._message = { error: false, text: `${result.title}: ${label} put in the settings. Press Save to use it.` };
+    this._render();
+  }
+
+  _resultTable(result, live) {
+    const best = result.best;
+    const variants = live
+      ? (result.variants_planned || []).map((label) => result.variants.find((v) => v.label === label) || { label, days: 0, useful_days: 0 })
+      : result.variants;
+    return el("div", {},
+      el("table", { class: "results" },
+        el("tr", {}, el("th", {}, "Variant"), el("th", { class: "value" }, "Days (useful)"), el("th", { class: "value" }, "€ per degree day"),
+          el("th", { class: "value" }, "kWh per degree day"), el("th", { class: "value" }, "Warm on time"), el("th", { class: "value" }, "Starts per day"), el("th", {})),
+        variants.map((v) => el("tr", { class: v.label === best ? "best" : "" },
+          el("td", {}, v.label, v.label === best ? " ★" : ""),
+          el("td", { class: "value" }, `${v.days} (${v.useful_days})`),
+          el("td", { class: "value" }, v.cost_per_degree_day == null ? "–" : `€ ${v.cost_per_degree_day.toFixed(3)}`),
+          el("td", { class: "value" }, fmt(v.kwh_per_degree_day)),
+          el("td", { class: "value" }, v.comfort == null ? "–" : `${Math.round(v.comfort * 100)} %`),
+          el("td", { class: "value" }, fmt(v.starts_per_day)),
+          el("td", {}, !live && v.set && Object.keys(v.set).length && !v.current
+            ? el("button", { onclick: () => this._useVariant(result, v.label) }, "Use") : null)))),
+      el("p", { class: "muted" }, result.reason ? `${best ? `Best: ${best}. ` : ""}${result.reason}${result.applied ? " (saved as setting)" : ""}.` : ""));
+  }
+
+  _download(name, text, type) {
+    const a = el("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+    this.shadowRoot.append(a);
+    a.click();
+    a.remove();
+  }
+
+  _learningView() {
+    const ln = (this._status || {}).learning || {};
+    const log = this._log || {};
+    const stamp = new Date().toISOString().slice(0, 10);
+    const status = el("div", { class: "card wide" }, el("h2", {}, "Experiments"),
+      !ln.enabled ? el("p", { class: "muted" }, "The learning mode is off (settings below). Days are logged anyway.") : null,
+      ln.enabled && !(ln.items || []).length ? el("p", { class: "note" }, "Nothing to try: check at least one item below (boosts need at least one boost on).") : null,
+      ln.today ? el("p", {}, el("b", {}, "Today: "), `${this._title(ln.today.param)} ${ln.today.label}`,
+        ln.today.stopped ? " (stopped, this day does not count)" : !ln.today.whole_day ? " (started during the day, this day does not count)" : "") : null,
+      ln.running ? el("div", {}, el("h3", {}, `Running: ${ln.running.title}, since ${ln.running.run}`), this._resultTable(ln.running, true)) : null,
+      Object.values(ln.results || {}).map((r) => el("div", {}, el("h3", {}, `${r.title}: finished ${r.finished || ""}`), this._resultTable(r, false))),
+      el("p", { class: "muted legend-note" }, `Degree days: below ${fmt(ln.limit, "°C")} outside (the heating limit from the History). `
+        + "Useful days: a whole day with the variant, enough heating, and for the level and change time a work or away period."));
+
+    const rows = (log.days || []).slice(-60).reverse();
+    const days = el("div", { class: "card wide" }, el("h2", {}, "Day log"),
+      el("div", { class: "buttons" },
+        el("button", { disabled: !log.csv, onclick: () => this._download(`home-heating-days-${stamp}.csv`, log.csv, "text/csv") }, "Download CSV"),
+        el("button", { disabled: !log.days, onclick: () => { const { csv, ...rest } = log; this._download(`home-heating-log-${stamp}.json`, JSON.stringify(rest, null, 1), "application/json"); } }, "Download JSON"),
+        el("button", { onclick: () => this._loadLog() }, "Refresh"),
+        el("button", { disabled: !this._settings.github_repo, onclick: async () => { await this._action("upload", "Upload to GitHub"); } }, "Upload now")),
+      ln.upload && ln.upload.time ? el("p", { class: ln.upload.ok ? "muted" : "warn" }, `${ln.upload.time.slice(0, 16).replace("T", " ")}: ${ln.upload.message}`) : null,
+      log.error ? el("p", { class: "warn" }, log.error) : null,
+      rows.length ? el("div", { class: "scroll" }, el("table", { class: "days" },
+        el("tr", {}, ["Date", "Outside", "Inside", "kWh", "Cost", "Starts", "Lowered h", "Boost h", "Change h", "Variant", "Useful", "Warm"]
+          .map((h, i) => el("th", { class: i ? "value" : "" }, h))),
+        rows.map((r) => el("tr", {},
+          el("td", {}, r.date),
+          el("td", { class: "value" }, fmt(r.outside_avg)),
+          el("td", { class: "value" }, fmt(r.inside_avg)),
+          el("td", { class: "value" }, fmt(r.kwh)),
+          el("td", { class: "value" }, `€ ${(r.cost || 0).toFixed(2)}`),
+          el("td", { class: "value" }, fmt(r.starts)),
+          el("td", { class: "value" }, fmt(r.lowered_h)),
+          el("td", { class: "value" }, fmt(r.boost_h)),
+          el("td", { class: "value" }, fmt((r.settings || {}).change_hours)),
+          el("td", { class: "value" }, r.variant ? `${this._title(r.experiment)}: ${r.variant}` : "–"),
+          el("td", { class: "value" }, r.useful === null || r.useful === undefined ? "–" : r.useful ? "yes" : "no"),
+          el("td", { class: "value" }, r.warm_on_time === null || r.warm_on_time === undefined ? "–" : r.warm_on_time ? "yes" : "no"))))) 
+        : el("p", { class: "muted" }, log.days ? "No days logged yet." : "Loading…"),
+      el("p", { class: "muted legend-note" }, "The last 60 days. The downloads have all days, with all settings that were used."));
+    return [status, days];
+  }
+
   // Paragraphs separated by an empty line; lines starting with "- " become a list
   _helpText(text) {
     return el("div", { class: "section-help" }, text.split("\n\n").map((block) => {
@@ -423,12 +542,25 @@ class HomeHeatingPanel extends HTMLElement {
       case "table":
         input = this._tableInput(f);
         break;
+      case "secret":
+        input = el("input", { type: "password", value: value ?? "", autocomplete: "new-password", placeholder: "not set",
+          onfocus: (e) => { if (e.target.value === "********") e.target.value = ""; },
+          onblur: (e) => { if (e.target.value === "" && value === "********") e.target.value = value; },
+          onchange: (e) => this._set(f.key, e.target.value) });
+        break;
       default:
         input = el("input", { type: "text", value: value ?? "", onchange: (e) => this._set(f.key, e.target.value) });
     }
-    return el("div", { class: `field ${f.type}` },
+    // only works while the checkbox it needs is on: greyed out, with the reason
+    const needs = f.requires && !this._draft[f.requires];
+    if (f.type === "bool" && this._sections.some((s) => s.fields.some((g) => g.requires === f.key))) {
+      input.addEventListener("change", () => this._renderContent());
+    }
+    return el("div", { class: `field ${f.type} ${f.requires ? "sub" : ""} ${needs ? "inactive" : ""}` },
       el("label", {}, f.label, f.unit ? el("span", { class: "unit" }, ` (${f.unit})`) : null),
-      el("div", { class: "control" }, input, f.help ? el("div", { class: "help" }, f.help) : null));
+      el("div", { class: "control" }, input,
+        needs ? el("div", { class: "help" }, `Only works while '${this._label(f.requires)}' is on.`) : null,
+        f.help ? el("div", { class: "help" }, f.help) : null));
   }
 
   _entityIds(domains) {
@@ -562,6 +694,7 @@ const STYLE = `
   h2 { font-size: 16px; margin: 0 0 12px; font-weight: 500; }
   .row { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
   .row > span:last-child { text-align: right; }
+  .row > .label { flex: 0 0 auto; max-width: 50%; }
   .label, .muted, .help, .unit { color: var(--secondary-text-color); }
   .help { font-size: 12px; margin-top: 4px; }
   .note { margin-top: 8px; padding: 8px; border-radius: 6px; background: var(--secondary-background-color); font-size: 13px; }
@@ -584,7 +717,8 @@ const STYLE = `
   button.primary { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
   .entity-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
   .created { font-size: 13px; }
-  .stack { display: flex; flex-direction: column; gap: 16px; }
+  .stack { display: flex; flex-direction: column; gap: 16px; max-width: 900px; margin: 0 auto; }
+  .stack > .card.wide { width: 100%; box-sizing: border-box; }
   h3 { font-size: 14px; font-weight: 500; margin: 16px 0 6px; }
   .setpoint { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .notes { color: var(--secondary-text-color); font-size: 13px; padding-left: 20px; margin: 10px 0; }
@@ -596,6 +730,13 @@ const STYLE = `
   .legend i { display: inline-block; width: 22px; margin-right: 6px; vertical-align: middle; }
   .legend-note { font-size: 12px; }
   table.curve-table { max-width: 420px; }
+  .field.sub { padding-left: 24px; }
+  .field.inactive { opacity: .5; }
+  details.how { margin-bottom: 8px; }
+  details.how summary { cursor: pointer; color: var(--primary-color); margin-bottom: 6px; }
+  tr.best td { font-weight: 500; }
+  .scroll { overflow-x: auto; }
+  table.days td, table.days th { white-space: nowrap; }
   .section-help { color: var(--secondary-text-color); font-size: 14px; line-height: 1.45; margin-bottom: 8px; }
   .section-help p { margin: 0 0 6px; }
   .section-help ul { margin: 0 0 10px; padding-left: 20px; }

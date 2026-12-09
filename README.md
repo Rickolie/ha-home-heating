@@ -21,11 +21,14 @@ It replaces a set of Node-RED flows (heat pump history, feedforward and boiler) 
 **Smart heating**: chooses a target inside temperature, which the feedforward turns into the water temperature (the history curve for that inside temperature, or the lookup table shifted).
 - Away (a Local Calendar): the longer away, the lower (default 18 / 16 / 14 °C for short / from 3 days / from 14 days). On the day you leave it stays at least 19 °C until 09:00.
 - Work (an event with "Work" in the title): 18 °C during working hours (default 08:00–17:00).
-- Warming up before you come home: the target rises gradually (default 0.5 °C per hour), so it is back at 20 °C at the end of an away or work period without a big jump in water temperature.
+- Change time (default 3 hours): every change of the target is gradual, a straight line to the new value. Lowering after you leave, the start and end of a boost, and warming up before you come home: that starts the change time earlier, so it is back at 20 °C when you come home. The water temperature follows, so the compressor runs down and up instead of stopping and restarting hard.
 - Boost to 22 °C during the cheapest hours of the day, with enough expected solar power, or before the COP drops (colder forecast in a few hours).
-- The water temperature rises at most 2 °C per hour and is lowered at most 1 °C per hour (both settable). Lowering slowly keeps the compressor running at low power instead of stopping it for hours and restarting it hard afterwards.
 - Presence question every evening per person: "Will you be at home tomorrow?" via MQTT and/or a notify service. Answers: yes, work, no, or no and a number of days. When everybody is away, the away period is added to the calendar; when everybody is away or at work, a work period for tomorrow.
 - Days on which smart heating changed the target for more than 10 % of the day are left out of the history: their daily averages mix two situations.
+
+**Learning mode** (Learning tab): tries other values for one thing at a time, alternating per day so the variants get similar weather: the lowering level for work and away (1 °C lower / as set / 1 °C higher / not lowering), the change time (1 hour shorter / as set / 1 hour longer), boosts (off / as set / 1 °C higher) and a water temperature offset (−1 / 0 / +1 °C). Each item has its own checkbox, which only works while the learning mode is on. Score: electricity cost per degree day, and only when the house was warm on time (needs the inside temperature). The best variant is shown with a button to use it, or saved automatically.
+
+**Day log**: one line per day with energy, cost, temperatures, compressor starts, how long the target was normal / lowered / boosted, the learning variant and all settings that were used. Download it as CSV or JSON on the Learning tab, or upload it daily to a private GitHub repository (a fine-grained token with only Contents read/write on that repository; public repositories are refused, because the log shows when nobody is home).
 
 **Ventilation boost**: maximum ventilation when it is warmer than the set value outside (default 10 °C), but cooler outside than inside, and warm inside (default 22 °C). Back to normal afterwards (for a fan: the speed it had before).
 
