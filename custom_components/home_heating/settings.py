@@ -67,6 +67,16 @@ SECTIONS = [
             {"key": "in_solar_remaining_today", "type": "entities", "domains": ["sensor"],
              "label": "Expected solar energy rest of today (kWh)", "default": [],
              "help": "For heating the boiler on the cheapest prices. Empty: always plan the cheapest hours."},
+            {"key": "in_return_price", "type": "entities", "domains": ["sensor", "input_number"],
+             "label": "Return price (€/kWh)", "default": ["sensor.zonneplan_current_return_price"],
+             "help": "What you get per exported kWh (Solar tab). Zonneplan: the return price sensor, not the "
+             "electricity tariff: that one includes energy tax and VAT and can be positive while export costs money."},
+            {"key": "in_grid_power", "type": "entities", "domains": ["sensor"], "label": "Grid power, P1 meter (W)",
+             "default": ["sensor.p1_meter_power"]},
+            {"key": "in_solar_power", "type": "entities", "domains": ["sensor"], "label": "Solar power (W)",
+             "default": [], "help": "What the panels deliver now. Empty: the inverter is assumed to deliver its limit."},
+            {"key": "in_battery_soc", "type": "entities", "domains": ["sensor", "input_number"],
+             "label": "Home battery state of charge (%)", "default": ["sensor.marstek_m1_battery_state_of_charge"]},
             {"key": "in_holiday", "type": "entities", "domains": ["input_boolean", "binary_sensor", "switch"],
              "label": "On holiday", "default": ["input_boolean.onholiday"]},
             {"key": "input_max_age_minutes", "type": "number", "default": 0, "min": 0, "max": 1440, "step": 5,
@@ -439,6 +449,60 @@ SECTIONS = [
         ],
     },
     {
+        "id": "solar",
+        "tab": "Solar",
+        "title": "Solar limit",
+        "help": (
+            "On a dynamic contract each exported kWh is paid at the return price: about the bare market price "
+            "(without energy tax and VAT) plus a small markup. When that is negative you pay for exporting, even "
+            "when the price you pay for using electricity is still positive. Without net metering (from 2027 in "
+            "the Netherlands) every exported kWh counts. Use the return price (Inputs tab), not the tariff.\n\n"
+            "While the return price is below the threshold, in this order:\n"
+            "- Boiler: the element heats the boiler up to the set temperature (needs the Boiler tab on).\n"
+            "- Battery: wait until the home battery is charged to the set state of charge; until then it takes the "
+            "surplus itself.\n"
+            "- Heat pump: boost to the boost inside temperature (needs Smart heating on).\n"
+            "- Limit the inverter so that only a small export remains. A little export is cheaper than importing "
+            "at the full price when the house uses more than expected.\n\n"
+            "The limit only changes once per cycle: every change is written to the inverter, and fewer writes "
+            "are better for the inverter and its memory. New limit = solar power now - export now + the export "
+            "to aim for, as a percentage of the rated power. When the return price is above the threshold "
+            "again it goes back to 100 %."
+        ),
+        "fields": [
+            {"key": "solar_enabled", "type": "bool", "default": False, "label": "Limit the solar panels at a low return price"},
+            {"key": "solar_price_below", "type": "number", "default": 0.01, "min": -1, "max": 1, "step": 0.005,
+             "unit": "€/kWh", "label": "Low return price: below",
+             "help": "0: only when exporting costs money. A little higher: also when it earns almost nothing."},
+            {"key": "solar_limit_entity", "type": "entity", "domains": ["number", "input_number"], "default": "",
+             "label": "Inverter power limit (%)", "help": "The setting of the inverter: maximum output in percent."},
+            {"key": "solar_rated_power", "type": "number", "default": 0, "min": 0, "max": 100000, "step": 100,
+             "unit": "W", "label": "Inverter rated power", "help": "The output at 100 %."},
+            {"key": "solar_cycle_minutes", "type": "number", "default": 15, "min": 1, "max": 60, "step": 1,
+             "unit": "min", "label": "Change the limit every"},
+            {"key": "solar_target_export", "type": "number", "default": 100, "min": -1000, "max": 2000, "step": 10,
+             "unit": "W", "label": "Aim for an export of"},
+            {"key": "solar_min_limit", "type": "number", "default": 0, "min": 0, "max": 100, "step": 1, "unit": "%",
+             "label": "Never limit below"},
+            {"key": "solar_min_change", "type": "number", "default": 5, "min": 1, "max": 50, "step": 1, "unit": "%",
+             "label": "Only write when it changes at least"},
+            {"key": "solar_restore_now", "type": "bool", "default": True,
+             "label": "Back to 100 % as soon as the price is above the threshold",
+             "help": "Off: at the next cycle."},
+            {"key": "grid_export_negative", "type": "bool", "default": True,
+             "label": "P1 power is negative when exporting", "help": "Off: positive when exporting."},
+            {"key": "solar_boiler", "type": "bool", "default": True, "label": "First heat the boiler",
+             "help": "Needs 'Control the boiler' on the Boiler tab."},
+            {"key": "solar_boiler_temp", "type": "number", "default": 60, "min": 30, "max": 80, "step": 1, "unit": "°C",
+             "requires": "solar_boiler", "label": "Boiler heated above"},
+            {"key": "solar_battery", "type": "bool", "default": True, "label": "Then wait for the home battery"},
+            {"key": "solar_battery_soc", "type": "number", "default": 95, "min": 0, "max": 100, "step": 1, "unit": "%",
+             "requires": "solar_battery", "label": "Battery charged above"},
+            {"key": "solar_boost", "type": "bool", "default": True, "label": "Then boost the heat pump",
+             "help": "To the boost inside temperature (Smart heating tab), while the panels are limited."},
+        ],
+    },
+    {
         "id": "history",
         "tab": "History",
         "title": "History",
@@ -517,7 +581,7 @@ SECTIONS = [
     },
 ]
 
-TABS = ["Heat pump", "Smart heating", "Learning", "History", "Boiler", "Ventilation", "Inputs", "System"]
+TABS = ["Heat pump", "Smart heating", "Learning", "History", "Boiler", "Solar", "Ventilation", "Inputs", "System"]
 assert {section["tab"] for section in SECTIONS} == set(TABS)
 
 FIELDS = {f["key"]: f for section in SECTIONS for f in section["fields"]}

@@ -51,6 +51,7 @@ from .logic import learning as learning_logic
 from .logic import presence as presence_logic
 from .logic import prices as price_logic
 from .logic import smart as smart_logic
+from .logic import solar as solar_logic
 from .logic import ventilation as vent_logic
 from .logic.inputs import Reading, Source, rolling_average, select
 from .logic.watchdog import Watchdog
@@ -134,6 +135,7 @@ class Controller:
         # learning mode
         self.learning: dict = {"param": None, "run": None, "results": {}}
         self.upload: dict = {}
+        self.solar_cycle: float | None = None  # when the solar limit last changed (start of the cycle)
         self.presence: dict = {"date": None, "answers": {}, "asked": None, "created": [], "error": None}
         self._mqtt_unsub = None
 
@@ -219,6 +221,7 @@ class Controller:
         self.target_state = data.get("target_state")
         self.learning = {**self.learning, **(data.get("learning") or {})}
         self.upload = data.get("upload") or {}
+        self.solar_cycle = data.get("solar_cycle")
         forecast = data.get("forecast") or {}
         if forecast.get("points"):
             self.forecast = [tuple(p) for p in forecast["points"]]
@@ -240,6 +243,7 @@ class Controller:
             "day_log": dict(sorted(self.day_log.items())[-400:]),
             "learning": self.learning,
             "upload": self.upload,
+            "solar_cycle": self.solar_cycle,
         }
 
     # ----------------------------------------------------------------------------- reading
@@ -415,6 +419,9 @@ class Controller:
             self.outside_samples.popleft()
         outside_avg = rolling_average(list(self.outside_samples), ts, 24)
 
+        # 2. Solar limit: what to do with the solar surplus while exporting costs money
+        solar = self._solar(readings, ts, s)
+
         # 2a. Smart heating: the target inside temperature, changing gradually in the change time
         smart = None
         used = None
@@ -429,6 +436,7 @@ class Controller:
                     model=(self.history or {}).get("model"),
                     in_cheap_slot=s["boost_price_enabled"] and price_logic.in_plan(self.smart_plan, ts),
                     solar_next_hour=readings["in_solar_next_hour"].value, events=self.events,
+                    surplus=solar.boost,
                 ),
                 s,
             )
@@ -468,6 +476,7 @@ class Controller:
                 solar_next_hour=readings["in_solar_next_hour"].value, holiday=holiday,
                 element_on=None if element_state is None else element_state == ON,
                 in_price_slot=s["price_enabled"] and price_logic.in_plan(self.price_plan, ts),
+                low_return_price=solar.boiler,
             ),
             s, self.boiler_state,
         )
@@ -480,6 +489,10 @@ class Controller:
             actions += self._vent_actions(vent_active)  # also back to normal when the boost is disabled
         if s["boiler_enabled"] and boiler.available:
             actions += self._boiler_actions(boiler)
+        if s["solar_enabled"] and s["solar_limit_entity"] and solar.limit is not None:
+            # back to 100 % always; a smaller change only when it is worth a write
+            min_change = 0.5 if solar.limit >= 100 else s["solar_min_change"]
+            actions += self._set_number(s["solar_limit_entity"], solar.limit, "Solar limit", min_change)
         await self._async_execute(actions, ts)
         self.vent_active = vent_active
 
@@ -495,6 +508,7 @@ class Controller:
             "boiler": {**asdict(boiler), "legionella": self.boiler_state.legionella, "holiday": holiday,
                        "price_plan": self._plan_view()},
             "smart": self._smart_view(smart, used, now),
+            "solar": self._solar_view(solar, readings, s),
             "learning": self._learning_view(now),
             "presence": {**self.presence, "people": presence_logic.people(s["presence_people"])},
             "history": {k: v for k, v in (self.history or {}).items() if k != "days"} or None,
@@ -531,7 +545,8 @@ class Controller:
         day = self.day_log.setdefault(today, {})
         day["date"] = today
         for key in ("total_s", "normal_s", "lowered_s", "boost_s", "kwh", "cost", "outside_sum", "outside_s",
-                    "inside_sum", "inside_s", "inside_normal_sum", "inside_normal_s"):
+                    "inside_sum", "inside_s", "inside_normal_sum", "inside_normal_s", "solar_limited_s",
+                    "export_kwh", "export_cost"):
             day.setdefault(key, 0.0)
         day.setdefault("starts", 0)
         day.setdefault("returns", [])
@@ -573,6 +588,14 @@ class Controller:
             kwh = max(power, 0) / 1000 * seconds / 3600
             day["kwh"] += kwh
             day["cost"] += kwh * self._price_now(ts)
+        grid, price = self._grid_import(readings, s), readings["in_return_price"].value
+        if grid is not None and grid < 0:
+            day["export_kwh"] += -grid / 1000 * seconds / 3600
+            if price is not None:
+                day["export_cost"] -= -grid / 1000 * seconds / 3600 * price  # negative price: export costs
+        limit = _float(self._state(s["solar_limit_entity"])) if s["solar_enabled"] and s["solar_limit_entity"] else None
+        if limit is not None and limit < 100:
+            day["solar_limited_s"] += seconds
         if outside is not None:
             day["outside_sum"] += outside * seconds
             day["outside_s"] += seconds
@@ -582,6 +605,36 @@ class Controller:
             if normal:
                 day["inside_normal_sum"] += inside * seconds
                 day["inside_normal_s"] += seconds
+
+    def _grid_import(self, readings: dict[str, Reading], s: dict) -> float | None:
+        """Grid power, positive = import."""
+        grid = readings["in_grid_power"].value
+        return grid if grid is None or s["grid_export_negative"] else -grid
+
+    def _solar(self, readings: dict[str, Reading], ts: float, s: dict) -> solar_logic.SolarResult:
+        """The solar limit decision. The limit only changes once per cycle."""
+        st = self.hass.states.get(s["solar_limit_entity"]) if s["solar_limit_entity"] else None
+        last = self.solar_cycle
+        due = last is None or ts - last >= s["solar_cycle_minutes"] * 60
+        r = solar_logic.decide(solar_logic.SolarInput(
+            price=readings["in_return_price"].value, grid_import=self._grid_import(readings, s),
+            solar_power=readings["in_solar_power"].value, current_limit=_float(st.state) if st else None,
+            boiler_temp=readings["in_boiler_temp"].value, boiler_controlled=s["boiler_enabled"],
+            soc=readings["in_battery_soc"].value, due=due,
+        ), s)
+        if r.stage == "limit":
+            if due and r.limit is not None:
+                self.solar_cycle = ts  # a new cycle starts
+        elif r.limit is not None:
+            self.solar_cycle = None  # full power: the next limit starts at once
+        return r
+
+    def _solar_view(self, r: solar_logic.SolarResult, readings: dict[str, Reading], s: dict) -> dict:
+        st = self.hass.states.get(s["solar_limit_entity"]) if s["solar_limit_entity"] else None
+        cycle = self.solar_cycle
+        return {**asdict(r), "enabled": s["solar_enabled"], "price": readings["in_return_price"].value,
+                "grid_import": self._grid_import(readings, s), "current_limit": _float(st.state) if st else None,
+                "next_cycle": _iso(cycle + s["solar_cycle_minutes"] * 60) if cycle else None}
 
     def _price_now(self, ts: float) -> float:
         """€ per kWh now: the price sensor (read every 15 minutes), else the fixed price (History tab)."""
@@ -777,6 +830,8 @@ class Controller:
             parts.add("hp")
         if s["vent_enabled"]:
             parts.add("vent")
+        if s["solar_enabled"]:
+            parts.add("solar")
         if s["boiler_enabled"]:
             parts.add("boiler")
             if s["price_enabled"]:
@@ -823,6 +878,12 @@ class Controller:
             devices += [s["vent_entity"]]
         if "boiler" in parts:
             devices += [s["element_switch"], s["valve_entity"]] + ([s["instant_switch"]] if s["use_instant"] else [])
+        if "solar" in parts:
+            devices += [s["solar_limit_entity"]]
+            if not s["solar_limit_entity"] or not s["solar_rated_power"]:
+                checks["solar_setup"] = ("warning", "Solar limit on, but no inverter limit entity or rated power set")
+            else:
+                checks["solar_setup"] = ("ok", "")
         for entity_id in filter(None, devices):
             st = self.hass.states.get(entity_id)
             if st is None:

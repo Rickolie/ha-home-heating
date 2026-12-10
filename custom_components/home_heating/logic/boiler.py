@@ -3,7 +3,8 @@
 Element (electric heater in the boiler), in this order:
 1. Legionella run: heat until legionella_temp, also without sun.
 2. Solar: expected solar power next hour above solar_threshold, not on holiday, until max_temp.
-3. Cheapest prices: in the planned cheapest slots when not enough solar is expected, not on holiday,
+3. Low return price (Solar tab): heating the boiler is cheaper than exporting, until solar_boiler_temp.
+4. Cheapest prices: in the planned cheapest slots when not enough solar is expected, not on holiday,
    until price_target_temp.
 Once off because warm enough, the element only restarts below the target minus restart_hysteresis.
 
@@ -30,6 +31,7 @@ class BoilerInput:
     holiday: bool
     element_on: bool | None  # current state of the element switch (None: unknown)
     in_price_slot: bool  # now is one of the planned cheapest slots
+    low_return_price: bool = False  # exporting costs money: use the surplus (Solar tab)
 
 
 @dataclass
@@ -81,6 +83,8 @@ def decide(inp: BoilerInput, s: dict, state: BoilerState) -> BoilerResult:
         reason, target = "legionella", s["legionella_temp"]
     elif not inp.holiday and inp.solar_next_hour is not None and inp.solar_next_hour > s["solar_threshold"]:
         reason, target = "solar", s["max_temp"]
+    elif inp.low_return_price:
+        reason, target = "low return price", s["solar_boiler_temp"]
     elif not inp.holiday and inp.in_price_slot:
         reason, target = "cheapest price", s["price_target_temp"]
     else:

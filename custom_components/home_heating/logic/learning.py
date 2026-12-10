@@ -114,6 +114,9 @@ def day_values(d: dict, limit: float = DEFAULT_LIMIT) -> dict:
         "normal_h": round((d.get("normal_s") or 0) / 3600, 2),
         "lowered_h": round((d.get("lowered_s") or 0) / 3600, 2),
         "boost_h": round((d.get("boost_s") or 0) / 3600, 2),
+        "export_kwh": round(d.get("export_kwh") or 0.0, 3),
+        "export_cost": round(d.get("export_cost") or 0.0, 3),
+        "solar_limited_h": round((d.get("solar_limited_s") or 0) / 3600, 2),
     }
 
 
@@ -268,7 +271,7 @@ def _counts(param: str, done: list[dict], s: dict, limit: float) -> dict[str, in
 # ------------------------------------------------------------------------------------- export
 
 COLUMNS = ["date", "hours", "outside_avg", "degree_days", "inside_avg", "inside_normal_avg", "inside_at_return",
-           "kwh", "cost", "starts", "normal_h", "lowered_h", "boost_h"]
+           "kwh", "cost", "starts", "normal_h", "lowered_h", "boost_h", "export_kwh", "export_cost", "solar_limited_h"]
 
 
 def to_csv(days: list[dict], s: dict, limit: float = DEFAULT_LIMIT) -> str:

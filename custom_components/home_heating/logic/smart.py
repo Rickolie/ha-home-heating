@@ -11,6 +11,7 @@ temperature, or the lookup table shifted). In this order:
    The change time before the end of an away or work period the target is already normal again
    ("warming up"): the follower below then reaches normal exactly when you come home.
 2. Boost to 22 °C:
+   - surplus: the return price is low and the solar panels are limited (Solar tab)
    - cheap: now is one of the cheapest hours of the day, or the expected solar power next hour is
      above the threshold
    - COP: the COP will be clearly lower in a few hours (colder forecast), so heat up now while
@@ -43,6 +44,7 @@ class SmartInput:
     in_cheap_slot: bool
     solar_next_hour: float | None  # W
     events: list[tuple[datetime, datetime, str]]  # calendar events (start, end, title)
+    surplus: bool = False  # low return price, the panels are limited: use the surplus (Solar tab)
 
 
 @dataclass
@@ -128,6 +130,8 @@ def decide(inp: SmartInput, s: dict) -> SmartResult:
 
     # 2. Boosts
     boost = s["boost_temp"]
+    if inp.surplus:
+        return SmartResult(boost, "boost surplus", "low return price: use the solar surplus")
     if s["boost_price_enabled"] and inp.in_cheap_slot:
         return SmartResult(boost, "boost cheap", "one of the cheapest hours of the day")
     if s["boost_solar_enabled"] and inp.solar_next_hour is not None and inp.solar_next_hour > s["boost_solar_threshold"]:

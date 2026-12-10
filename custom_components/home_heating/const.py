@@ -1,7 +1,7 @@
 """Constants of Home Heating."""
 
 DOMAIN = "home_heating"
-VERSION = "0.3.0"  # keep equal to manifest.json
+VERSION = "0.4.0"  # keep equal to manifest.json
 NAME = "Home Heating"
 SIGNAL_UPDATE = f"{DOMAIN}_update"
 EVENT_ALERT = f"{DOMAIN}_alert"
@@ -28,6 +28,10 @@ INPUTS = {
     "in_solar_next_hour": ("Expected solar power next hour", "W", True, ("boiler",)),
     "in_solar_remaining_today": ("Expected solar energy rest of today", "kWh", True, ("price",)),
     "in_holiday": ("On holiday", None, False, ("boiler",)),
+    "in_return_price": ("Return price", "€/kWh", True, ("solar",)),
+    "in_grid_power": ("Grid power (P1 meter)", "W", True, ("solar",)),
+    "in_solar_power": ("Solar power", "W", True, ()),
+    "in_battery_soc": ("Home battery state of charge", "%", True, ()),
 }
 
 # The history uses the master entity of these inputs
@@ -49,4 +53,5 @@ SWITCHES = {
     "use_instant": ("Use doorstroomboiler", "mdi:water-boiler-auto"),
     "legionella_enabled": ("Weekly legionella run", "mdi:bacteria"),
     "price_enabled": ("Boiler on cheapest prices", "mdi:currency-eur"),
+    "solar_enabled": ("Solar limit at a low return price", "mdi:solar-power-variant"),
 }

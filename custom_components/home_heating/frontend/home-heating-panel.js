@@ -174,6 +174,7 @@ class HomeHeatingPanel extends HTMLElement {
     const cards = [];
     if (this._tab === "History") cards.push(this._historyView());
     if (this._tab === "Learning") cards.push(...this._learningView());
+    if (this._tab === "Solar") cards.push(this._solarCard(true));
     cards.push(...this._sections.filter((s) => (s.tab || s.title) === this._tab).map((s) => this._sectionView(s)));
     content.append(el("div", { class: "stack" }, cards));
   }
@@ -278,7 +279,7 @@ class HomeHeatingPanel extends HTMLElement {
       row("Experiment", ln.running ? `${ln.running.title}, since ${ln.running.run}` : "–"),
       el("div", { class: "muted" }, "Results on the Learning tab.")) : null;
 
-    return el("div", { class: "grid" }, watchdog, heat, smart, learning, boiler, inputs, history, actions,
+    return el("div", { class: "grid" }, watchdog, heat, smart, this._solarCard(), learning, boiler, inputs, history, actions,
       el("div", { class: "muted footer" }, `Home Heating ${fmt(d.version)} · updated ${fmt((d.updated || "").slice(11, 19))}`));
   }
 
@@ -404,6 +405,27 @@ class HomeHeatingPanel extends HTMLElement {
     return card;
   }
 
+  // ------------------------------------------------------------------------------------------ solar
+
+  _solarCard(wide = false) {
+    const so = (this._status || {}).solar || {};
+    if (!so.enabled && !wide) return null;
+    const row = (label, value) => el("div", { class: "row" }, el("span", { class: "label" }, label), el("span", {}, value));
+    const stage = { off: "off", normal: "full power", boiler: "heating the boiler", battery: "battery charging", limit: "limiting" }[so.stage] || so.stage;
+    const watts = (v) => (v === null || v === undefined ? "–" : v < 0 ? `export ${fmt(-v, "W")}` : `import ${fmt(v, "W")}`);
+    return el("div", { class: `card ${wide ? "wide" : ""}` }, el("h2", {}, "Solar limit now"),
+      !so.enabled ? el("p", { class: "muted" }, "Off (settings below).") : null,
+      so.enabled ? [
+        row("Return price", so.price === null || so.price === undefined ? "–" : `€ ${so.price.toFixed(3)}${so.low_price ? " (low)" : ""}`),
+        row("Now", stage),
+        row("Inverter limit", fmt(so.current_limit, "%")),
+        row("Grid", watts(so.grid_import)),
+        so.boost ? row("Heat pump", "boost with the surplus") : null,
+        so.next_cycle ? row("Next change", so.next_cycle.slice(11, 16)) : null,
+        el("div", { class: "muted" }, fmt(so.reason)),
+      ] : null);
+  }
+
   // ------------------------------------------------------------------------------------------ learning
 
   _title(param) {
@@ -470,7 +492,7 @@ class HomeHeatingPanel extends HTMLElement {
       ln.upload && ln.upload.time ? el("p", { class: ln.upload.ok ? "muted" : "warn" }, `${ln.upload.time.slice(0, 16).replace("T", " ")}: ${ln.upload.message}`) : null,
       log.error ? el("p", { class: "warn" }, log.error) : null,
       rows.length ? el("div", { class: "scroll" }, el("table", { class: "days" },
-        el("tr", {}, ["Date", "Outside", "Inside", "kWh", "Cost", "Starts", "Lowered h", "Boost h", "Change h", "Variant", "Useful", "Warm"]
+        el("tr", {}, ["Date", "Outside", "Inside", "kWh", "Cost", "Starts", "Lowered h", "Boost h", "Change h", "Export kWh", "Export €", "Limited h", "Variant", "Useful", "Warm"]
           .map((h, i) => el("th", { class: i ? "value" : "" }, h))),
         rows.map((r) => el("tr", {},
           el("td", {}, r.date),
@@ -482,6 +504,9 @@ class HomeHeatingPanel extends HTMLElement {
           el("td", { class: "value" }, fmt(r.lowered_h)),
           el("td", { class: "value" }, fmt(r.boost_h)),
           el("td", { class: "value" }, fmt((r.settings || {}).change_hours)),
+          el("td", { class: "value" }, fmt(r.export_kwh)),
+          el("td", { class: "value" }, `€ ${(r.export_cost || 0).toFixed(2)}`),
+          el("td", { class: "value" }, fmt(r.solar_limited_h)),
           el("td", { class: "value" }, r.variant ? `${this._title(r.experiment)}: ${r.variant}` : "–"),
           el("td", { class: "value" }, r.useful === null || r.useful === undefined ? "–" : r.useful ? "yes" : "no"),
           el("td", { class: "value" }, r.warm_on_time === null || r.warm_on_time === undefined ? "–" : r.warm_on_time ? "yes" : "no"))))) 
