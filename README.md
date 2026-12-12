@@ -22,7 +22,7 @@ It replaces a set of Node-RED flows (heat pump history, feedforward and boiler) 
 - Away (a Local Calendar): the longer away, the lower (default 18 / 16 / 14 °C for short / from 3 days / from 14 days). On the day you leave it stays at least 19 °C until 09:00.
 - Work (an event with "Work" in the title): 18 °C during working hours (default 08:00–17:00).
 - Change time (default 3 hours): every change of the target is gradual, a straight line to the new value. Lowering after you leave, the start and end of a boost, and warming up before you come home: that starts the change time earlier, so it is back at 20 °C when you come home. The water temperature follows, so the compressor runs down and up instead of stopping and restarting hard.
-- Boost to 22 °C during the cheapest hours of the day, with enough expected solar power, or before the COP drops (colder forecast in a few hours).
+- Boost to 22 °C (not from 20 °C outside) during the cheapest hours of the day, with enough expected solar power, or before the COP drops (colder forecast in a few hours).
 - Presence question every evening per person: "Will you be at home tomorrow?" via MQTT and/or a notify service. Answers: yes, work, no, or no and a number of days. When everybody is away, the away period is added to the calendar; when everybody is away or at work, a work period for tomorrow.
 - Days on which smart heating changed the target for more than 10 % of the day are left out of the history: their daily averages mix two situations.
 

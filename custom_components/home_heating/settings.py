@@ -215,6 +215,10 @@ SECTIONS = [
              "home, and the start and end of a boost. 0: immediately."},
             {"key": "boost_temp", "type": "number", "default": 22, "min": 18, "max": 24, "step": 0.5, "unit": "°C",
              "label": "Boost inside temperature"},
+            {"key": "boost_max_outside", "type": "number", "default": 20, "min": 5, "max": 35, "step": 0.5, "unit": "°C",
+             "label": "No boost from outside temperature",
+             "help": "At or above this outside temperature no boost at all (also not with the solar surplus): "
+             "the target stays at the normal inside temperature."},
             {"key": "boost_price_enabled", "type": "bool", "default": True, "label": "Boost during the cheapest hours",
              "help": "Uses the price sensor of the Boiler tab."},
             {"key": "boost_price_hours", "requires": "boost_price_enabled", "type": "number", "default": 3, "min": 0.25, "max": 12, "step": 0.25, "unit": "h",

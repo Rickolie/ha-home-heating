@@ -139,3 +139,12 @@ def test_follow_changes_in_the_change_time():
     assert value == 20.5
     assert follow(state, 22, t0 + 10 * 3600, 2)[0] == 22
     assert follow(state, 18, t0, 0)[0] == 18  # change time 0: immediately
+
+
+def test_no_boost_when_warm_outside():
+    assert run(in_cheap_slot=True, outside=19.5).strategy == "boost cheap"
+    r = run(in_cheap_slot=True, surplus=True, outside=21.0)
+    assert (r.target, r.strategy) == (20, "normal") and "no boost" in r.reason
+    assert run({"boost_max_outside": 25}, surplus=True, outside=21.0).strategy == "boost surplus"
+    # away still lowers
+    assert run(outside=21.0, events=[(day(1), day(8), "Away")]).strategy == "away"

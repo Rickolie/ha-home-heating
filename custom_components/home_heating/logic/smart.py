@@ -10,7 +10,7 @@ temperature, or the lookup table shifted). In this order:
    Work (calendar): an event whose title contains the work word (default "Work"): the work level.
    The change time before the end of an away or work period the target is already normal again
    ("warming up"): the follower below then reaches normal exactly when you come home.
-2. Boost to 22 °C:
+2. Boost to 22 °C, only below boost_max_outside (default 20 °C outside):
    - surplus: the return price is low and the solar panels are limited (Solar tab)
    - cheap: now is one of the cheapest hours of the day, or the expected solar power next hour is
      above the threshold
@@ -130,6 +130,9 @@ def decide(inp: SmartInput, s: dict) -> SmartResult:
 
     # 2. Boosts
     boost = s["boost_temp"]
+    if inp.outside is not None and inp.outside >= s["boost_max_outside"]:
+        return SmartResult(normal, "normal", f"no boost: {inp.outside:.1f} °C outside, from "
+                           f"{s['boost_max_outside']:g} °C no boost")
     if inp.surplus:
         return SmartResult(boost, "boost surplus", "low return price: use the solar surplus")
     if s["boost_price_enabled"] and inp.in_cheap_slot:
