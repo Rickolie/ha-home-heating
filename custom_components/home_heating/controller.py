@@ -75,6 +75,9 @@ class Action:
     first: bool = False  # switched off: before the others
 
 
+CHANGED_OUTSIDE_WARN_S = 3600  # warn this long after a device was last changed by someone else
+
+
 def _round_to_step(value: float, step: float | None) -> float:
     """The value the device can take: rounded to its step (e.g. 0.5 °C), so it can follow the command exactly."""
     if not step or step <= 0:
@@ -124,6 +127,8 @@ class Controller:
         self.outside_samples: deque[tuple[float, float]] = deque()
         self.commands: dict[str, dict] = {}  # entity -> command that has to be followed
         self.command_failures: dict[str, str] = {}
+        self.followed: dict[str, dict] = {}  # entity -> last command the device took
+        self.changed_outside: dict[str, dict] = {}  # entity -> {at, message}: changed by someone else
         self.element_check: tuple[float, float] | None = None  # (since, boiler temp) while the element heats
         self.boiler_heating_problem: str | None = None
         self.actions_log: deque[dict] = deque(maxlen=30)
@@ -419,6 +424,8 @@ class Controller:
         ts = now.timestamp()
         # learning mode: today's variant changes a few settings
         s = {**self.s, **self._learning_today(now)}
+
+        self._detect_changes_outside(ts)  # before writing: Home Heating would write its value back
 
         # 1. Inputs
         readings = {key: self._read(key, ts) for key in INPUTS}
@@ -858,6 +865,23 @@ class Controller:
         """One second between switching off and switching on."""
         await asyncio.sleep(1)
 
+    def _detect_changes_outside(self, ts: float) -> None:
+        """A device that took Home Heating's command and now shows something else: another controller
+        (Node-RED, an automation, the device itself) changed it. Two writers make the value jump."""
+        for entity_id, command in list(self.followed.items()):
+            if entity_id in self.commands or self._follows(entity_id, command["want"]):
+                continue
+            if entity_id == self.s["vent_entity"]:  # only controlled during a boost, otherwise free
+                del self.followed[entity_id]
+                continue
+            del self.followed[entity_id]  # the next write sets a new expectation
+            if not self.s["outputs_enabled"]:
+                continue
+            self.changed_outside[entity_id] = {
+                "at": ts, "message": f"{entity_id} was changed outside Home Heating: {self._shows(entity_id)}, "
+                f"Home Heating wrote '{command['description']}'. Is another controller (Node-RED, an "
+                "automation, the device itself) still writing to it?"}
+
     def _sent_recently(self, a: Action, ts: float) -> bool:
         """The same command was sent less than 'must follow within' ago and the device has not taken it yet:
         wait for it instead of sending it again every minute."""
@@ -982,7 +1006,7 @@ class Controller:
         verify = s["output_verify_minutes"] * 60
         for entity_id, command in list(self.commands.items()):
             if self._follows(entity_id, command["want"]):
-                del self.commands[entity_id]
+                self.followed[entity_id] = self.commands.pop(entity_id)
             elif ts - command["at"] > verify:
                 checks[f"command_{entity_id}"] = ("error", f"{command['description']}: the device did not follow "
                                                   f"within {s['output_verify_minutes']} min, "
@@ -991,6 +1015,11 @@ class Controller:
             checks[f"command_{entity_id}"] = ("error", message)
         for entity_id in self.commands:
             checks.setdefault(f"command_{entity_id}", ("ok", ""))
+        for entity_id, change in list(self.changed_outside.items()):
+            if ts - change["at"] < CHANGED_OUTSIDE_WARN_S:
+                checks[f"outside_{entity_id}"] = ("warning", change["message"])
+            else:
+                del self.changed_outside[entity_id]  # no longer reported: solved
 
         # The element heats, but the boiler does not get warmer
         if "boiler" in parts and s["boiler_heating_check_minutes"]:

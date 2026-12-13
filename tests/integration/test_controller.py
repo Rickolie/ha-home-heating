@@ -324,3 +324,22 @@ async def test_command_not_repeated_while_waiting_for_the_device(hass: HomeAssis
         assert any("climate.manual" in c for c in order) == (minutes == 6)  # again only after 5 min
     message = entry.runtime_data.status()["watchdog"]["checks"]["command_climate.manual"]["message"]
     assert "did not follow within 5 min, it is off and has no set temperature" in message
+
+
+async def test_watchdog_sees_another_controller(hass: HomeAssistant, calls) -> None:
+    """Home Heating writes 32.5, the device takes it, then something else sets 31.7: a warning."""
+    states = {"sensor.sparrow_p60_heat_pump_outside_temperature": "5",
+              "climate.manual": ("heat", {"temperature": 28, "min_temp": 10, "max_temp": 60})}
+    entry = await setup(hass, states, outputs_enabled=True, hp_enabled=True, out_water_temp_entity="climate.manual",
+                        simple_outside_temp=30)
+    c = entry.runtime_data
+    assert 'climate.set_temperature climate.manual {"temperature": 32.5}' in await tick(hass, entry)
+    hass.states.async_set("climate.manual", "heat", {"temperature": 32.5, "min_temp": 10, "max_temp": 60})
+    await tick(hass, entry)  # taken
+    assert "outside_climate.manual" not in c.status()["watchdog"]["checks"]
+    hass.states.async_set("climate.manual", "heat", {"temperature": 31.7, "min_temp": 10, "max_temp": 60})  # Node-RED
+    assert 'climate.set_temperature climate.manual {"temperature": 32.5}' in await tick(hass, entry)  # written back
+    check = c.status()["watchdog"]["checks"]["outside_climate.manual"]
+    assert check["state"] == "warning"
+    assert "changed outside Home Heating: it is heat and shows 31.7, Home Heating wrote 'Water temperature 32.5'" \
+        in check["message"]
