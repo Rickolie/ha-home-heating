@@ -63,20 +63,25 @@ async def test_token_is_never_sent_to_the_page(hass: HomeAssistant, hass_ws_clie
 
 async def test_upload_to_a_private_repository(hass: HomeAssistant, aioclient_mock) -> None:
     entry = await setup(hass, {OUTSIDE: "5", POWER: "800"}, stub_devices=False,
-                        upload_enabled=True, github_repo="me/heating-data", github_token="tok")
+                        upload_enabled=True, github_repo="me/heating-data", github_token="tok-x7q")
     aioclient_mock.get(API, json={"private": True})
     aioclient_mock.get(f"{API}/contents/home-heating/days.csv", json={"sha": "abc"})
     aioclient_mock.get(f"{API}/contents/home-heating/log.json", status=404, json={})
     aioclient_mock.put(f"{API}/contents/home-heating/days.csv", status=200, json={})
     aioclient_mock.put(f"{API}/contents/home-heating/log.json", status=201, json={})
+    aioclient_mock.get(f"{API}/contents/home-heating/status.json", status=404, json={})
+    aioclient_mock.put(f"{API}/contents/home-heating/status.json", status=201, json={})
     message = await entry.runtime_data.async_upload()
     assert message.startswith("uploaded 1 days to me/heating-data")
     puts = [(str(url), body) for method, url, body, _headers in aioclient_mock.mock_calls if method.lower() == "put"]
     assert puts[0][1]["sha"] == "abc" and "sha" not in puts[1][1]
     assert base64.b64decode(puts[0][1]["content"]).decode().startswith("date,")
     assert json.loads(base64.b64decode(puts[1][1]["content"]))["days"][0]["kwh"] >= 0
+    status = json.loads(base64.b64decode(puts[2][1]["content"]))
+    assert status["settings"]["github_token"] == "********" and "feedforward" in status["status"]
+    assert "tok-x7q" not in base64.b64decode(puts[2][1]["content"]).decode()
     headers = aioclient_mock.mock_calls[0][3]
-    assert headers["Authorization"] == "Bearer tok"
+    assert headers["Authorization"] == "Bearer tok-x7q"
 
 
 async def test_public_repository_is_refused(hass: HomeAssistant, aioclient_mock) -> None:

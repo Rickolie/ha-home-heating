@@ -1306,8 +1306,19 @@ class Controller:
             "csv": learning_logic.to_csv(self.days(), self.s, limit),
         }
 
+    def diagnostics(self) -> dict:
+        """Everything the Status and History pages show, the settings (secrets masked) and the history
+        days, so the control can be analysed afterwards."""
+        return {
+            "version": VERSION,
+            "exported": dt_util.now().isoformat(),
+            "settings": settings_mod.for_page(self.s),
+            "status": self.data,
+            "history_days": (self.history or {}).get("days") or [],
+        }
+
     async def async_upload(self) -> str:
-        """Upload days.csv and log.json to the private GitHub repository. Public repositories are refused."""
+        """Upload days.csv, log.json and status.json to the private GitHub repository. Public repositories are refused."""
         s = self.s
         repo, token = s["github_repo"].strip(), s["github_token"]
         folder = s["github_folder"].strip("/ ")
@@ -1326,7 +1337,8 @@ class Controller:
                 if not (await r.json()).get("private"):
                     raise ValueError(f"{repo} is public: not uploaded, the log shows when nobody is home")
             data = self.export()
-            files = {"days.csv": data.pop("csv"), "log.json": json.dumps(data, indent=1, default=str)}
+            files = {"days.csv": data.pop("csv"), "log.json": json.dumps(data, indent=1, default=str),
+                     "status.json": json.dumps(self.diagnostics(), indent=1, default=str)}
             for name, content in files.items():
                 url = f"{api}/contents/{folder + '/' if folder else ''}{name}"
                 async with session.get(url, headers=headers) as r:

@@ -32,7 +32,7 @@ It replaces a set of Node-RED flows (heat pump history, feedforward and boiler) 
 
 **Cycling detection**: compressor starts, short cycles (runs shorter than 30 minutes) and the average run length per day, on the Status page and in the day log. The watchdog warns from 3 short cycles a day.
 
-**Day log**: one line per day with energy, cost, temperatures, compressor starts, how long the target was normal / lowered / boosted, the learning variant and all settings that were used. Download it as CSV or JSON on the Learning tab, or upload it daily to a private GitHub repository (a fine-grained token with only Contents read/write on that repository; public repositories are refused, because the log shows when nobody is home).
+**Day log**: one line per day with energy, cost, temperatures, compressor starts, how long the target was normal / lowered / boosted, the learning variant and all settings that were used. Download it as CSV or JSON on the Learning tab, or upload it daily to a private GitHub repository, together with `status.json`: what the Status and History pages show and the settings, without the token (a fine-grained token with only Contents read/write on that repository; public repositories are refused, because the log shows when nobody is home).
 
 **Ventilation boost**: maximum ventilation when it is warmer than the set value outside (default 10 °C), but cooler outside than inside, and warm inside (default 22 °C). Back to normal afterwards (for a fan: the speed it had before).
 

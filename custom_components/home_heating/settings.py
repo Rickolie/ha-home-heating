@@ -378,7 +378,7 @@ SECTIONS = [
             {"key": "github_token", "type": "secret", "default": "", "requires": "upload_enabled",
              "label": "Access token", "help": "Stored in Home Assistant; never shown again after saving."},
             {"key": "github_folder", "type": "text", "default": "home-heating", "requires": "upload_enabled",
-             "label": "Folder in the repository", "help": "days.csv and log.json are written here."},
+             "label": "Folder in the repository", "help": "days.csv, log.json and status.json (what the Status and History pages show, and the settings without the token) are written here."},
         ],
     },
     {
