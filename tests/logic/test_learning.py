@@ -8,13 +8,15 @@ from settings import defaults
 S = {**defaults(), "learn_enabled": True}
 
 
-def record(day: str, exp: dict | None, cost_per_dd: float, outside=5.0, inside=20.0, lowered_h=8.0, returns=(20.0,)):
+def record(day: str, exp: dict | None, cost_per_dd: float, outside=5.0, inside=20.0, lowered_h=8.0, returns=(20.0,),
+           starts=5, short=0):
     """A logged day: 24 hours, 12 degree days (limit 17 °C)."""
     dd = 17 - outside
     seconds = 86400
     return {
         "date": day, "total_s": seconds, "normal_s": seconds - lowered_h * 3600, "lowered_s": lowered_h * 3600,
-        "boost_s": 0, "kwh": cost_per_dd * dd / 0.3, "cost": cost_per_dd * dd, "starts": 5,
+        "boost_s": 0, "kwh": cost_per_dd * dd / 0.3, "cost": cost_per_dd * dd, "starts": starts,
+        "short_cycles": short, "run_s": 12 * 3600,
         "outside_sum": outside * seconds, "outside_s": seconds,
         "inside_sum": (inside or 0) * seconds, "inside_s": seconds if inside is not None else 0,
         "inside_normal_sum": (inside or 0) * seconds, "inside_normal_s": seconds if inside is not None else 0,
@@ -59,7 +61,8 @@ def test_days_alternate_and_the_cheapest_warm_variant_wins():
         labels.append(exp["label"])
         days.append(record(today, exp, cost[exp["label"]]))
     assert labels[:3] == ["2 h", "3 h (as set)", "4 h"] and len(labels) == 9  # alternating, 3 useful days each
-    assert finished["best"] == "2 h" and finished["reason"] == "10% cheaper than the current setting"
+    # € 1.08 + 5 starts x € 0.10 = € 1.58 per 12 degree days, against € 1.70: 7 % lower
+    assert finished["best"] == "2 h" and finished["reason"] == "7% cheaper than the current setting (electricity and starts)"
     row = next(v for v in finished["variants"] if v["label"] == "2 h")
     assert row["useful_days"] == 3 and row["cost_per_degree_day"] == 0.09 and row["comfort"] == 1.0
     assert row["set"] == {"change_hours": 2} and row["starts_per_day"] == 5
@@ -101,3 +104,25 @@ def test_csv_with_the_settings_used():
     assert values["date"] == "2026-12-01" and values["degree_days"] == "12.0" and values["cost"] == "1.2"
     assert values["variant"] == "2 h" and values["useful"] == "True" and values["warm_on_time"] == "True"
     assert values["change_hours"] == "2" and values["smart_normal_temp"] == "20"
+
+
+def test_cycling_variant_loses():
+    s = {**S, "learn_days": 2}
+    run = "2026-12-01"
+    exp = lambda label: {"param": "curve", "run": run, "label": label, "set": {}, "whole_day": True}  # noqa: E731
+    days = []
+    for i, (label, cost, starts, short) in enumerate([
+            ("offset -1 °C", 0.08, 12, 0), ("offset -1 °C", 0.08, 12, 0),   # cheapest, but 12 starts a day
+            ("offset +0 °C (as set)", 0.10, 4, 0), ("offset +0 °C (as set)", 0.10, 4, 0),
+            ("offset +1 °C", 0.095, 3, 1), ("offset +1 °C", 0.095, 3, 1)]):  # short cycles
+        days.append(record(f"2026-12-{i + 1:02d}", exp(label), cost, starts=starts, short=short))
+    result = score("curve", run, days, s)
+    rows = {r["label"]: r for r in result["variants"]}
+    assert rows["offset -1 °C"]["calm"] == 0 and rows["offset +1 °C"]["short_per_day"] == 1
+    assert rows["offset -1 °C"]["score_per_degree_day"] == 0.18  # (0.96 + 12 x 0.10) / 12
+    assert result["best"] == "offset +0 °C (as set)"
+    # without the hard limit the cost per start still decides: 12 starts cost more than they save
+    loose = score("curve", run, days, {**s, "learn_max_starts": 20})
+    assert loose["best"] == "offset +0 °C (as set)"
+    # every variant cycles: nothing is chosen
+    assert score("curve", run, days, {**s, "learn_max_starts": 2})["reason"] == "every variant that was warm enough cycled too often"

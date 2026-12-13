@@ -313,6 +313,9 @@ SECTIONS = [
             "is too little heating to compare.\n"
             "- Score: electricity cost per degree day (cost divided by how far the outside temperature was below "
             "the temperature at which heating stops), so cold and mild days can be compared.\n"
+            "- Cycling: a variant only counts as good when at least 80 % of its days were calm (at most the set "
+            "number of compressor starts, no short cycles), and every start adds 'Cost per start' to the score, "
+            "a short cycle twice.\n"
             "- A variant only counts as good when the house was warm on time on at least 80 % of its days: back "
             "at the normal temperature minus the comfort margin when you come home, and on average during the "
             "normal hours. That needs the inside temperature input.\n"
@@ -340,6 +343,19 @@ SECTIONS = [
             {"key": "learn_comfort_margin", "type": "number", "default": 0.3, "min": 0, "max": 2, "step": 0.1,
              "unit": "°C", "requires": "learn_enabled", "label": "Comfort margin",
              "help": "Warm on time: at least the target minus this."},
+            {"key": "short_cycle_minutes", "type": "number", "default": 30, "min": 5, "max": 120, "step": 5,
+             "unit": "min", "label": "A short cycle is a run shorter than",
+             "help": "Also for the watchdog and the Status page, with or without the learning mode."},
+            {"key": "short_cycle_alert", "type": "number", "default": 3, "min": 0, "max": 50, "step": 1,
+             "label": "Warn from short cycles per day", "help": "Watchdog warning. 0: no warning."},
+            {"key": "learn_max_starts", "type": "number", "default": 6, "min": 1, "max": 50, "step": 1,
+             "requires": "learn_enabled", "label": "Calm day: at most starts",
+             "help": "A day counts as calm with at most this many compressor starts and no short cycles. A variant "
+             "must be calm on 80 % of its days."},
+            {"key": "learn_start_cost", "type": "number", "default": 0.10, "min": 0, "max": 5, "step": 0.01,
+             "unit": "€", "requires": "learn_enabled", "label": "Cost per start",
+             "help": "Added to the cost of a day for every compressor start (wear, the inefficient start-up), "
+             "twice for a short cycle. 0: only the hard limit."},
             {"key": "learn_auto_apply", "type": "bool", "default": False, "requires": "learn_enabled",
              "label": "Use the best automatically",
              "help": "Off: the results show the best variant, with a button to use it."},

@@ -104,3 +104,20 @@ async def test_day_log_shows_who_sets_the_water_temperature(hass: HomeAssistant)
     assert day["priced_share"] == 0  # no price sensor: the fixed price
     assert "only calculated" in c.status()["watchdog"]["checks"]["hp_output"]["message"]
     assert c.status()["price_now"] == {"price": 0.3, "from_sensor": False}
+
+
+async def test_short_cycles_are_detected(hass: HomeAssistant) -> None:
+    entry = await setup(hass, {OUTSIDE: "5", POWER: "0"}, stub_devices=False, short_cycle_alert=2)
+    c = entry.runtime_data
+    start = dt_util.utcnow()
+    # three runs of 10 minutes, then one of 40 minutes
+    for minutes, power in [(1, 800), (11, 0), (20, 800), (30, 0), (40, 800), (50, 0), (60, 800), (100, 0)]:
+        hass.states.async_set(POWER, str(power))
+        when = start + timedelta(minutes=minutes)
+        with patch("homeassistant.util.dt.utcnow", return_value=when), \
+             patch("homeassistant.util.dt.now", return_value=dt_util.as_local(when)):
+            await tick(hass, entry)
+    cycling = c.status()["cycling"]
+    assert (cycling["starts"], cycling["short_cycles"]) == (4, 3)
+    check = c.status()["watchdog"]["checks"]["cycling"]
+    assert check["state"] == "warning" and "3 runs shorter than 30 min" in check["message"]

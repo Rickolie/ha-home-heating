@@ -12,7 +12,12 @@
 5. Comfort: a day is warm on time when the inside temperature was at least the normal temperature
    minus the comfort margin when you came home, and on average during the normal hours. A variant
    only counts as good when at least MIN_COMFORT of its days were warm on time.
-6. Best: the cheapest good variant, when it is at least MIN_GAIN cheaper than the current setting.
+6. Cycling: a day is calm with at most `learn_max_starts` compressor starts and no short cycles (runs
+   shorter than `short_cycle_minutes`). A variant only counts as good when at least MIN_CALM of its
+   days were calm. On top of that every start costs `learn_start_cost` (wear, the inefficient start),
+   a short cycle twice: the score is (electricity cost + start costs) per degree day.
+7. Best: the good variant with the lowest score, when it is at least MIN_GAIN lower than the current
+   setting.
 
 The day log record (filled by the controller every run) is described in day_values().
 """
@@ -36,6 +41,7 @@ MIN_DEGREE_DAYS = 3.0
 MIN_COVERAGE_S = 20 * 3600  # a day counts when it was logged for at least 20 hours
 MIN_LOWERED_S = 3600  # level and change time: at least one hour in a work or away period
 MIN_COMFORT = 0.8
+MIN_CALM = 0.8
 MIN_GAIN = 0.03
 DEFAULT_LIMIT = 17.0  # °C outside at which heating stops, until the history knows it
 
@@ -114,6 +120,9 @@ def day_values(d: dict, limit: float = DEFAULT_LIMIT) -> dict:
         "kwh": round(d.get("kwh") or 0.0, 3),
         "cost": round(d.get("cost") or 0.0, 3),
         "starts": d.get("starts", 0),
+        "short_cycles": d.get("short_cycles", 0),
+        "run_h": round((d.get("run_s") or 0) / 3600, 2),
+        "avg_run_min": round((d.get("run_s") or 0) / 60 / d["starts"]) if d.get("starts") else None,
         "normal_h": round((d.get("normal_s") or 0) / 3600, 2),
         "lowered_h": round((d.get("lowered_s") or 0) / 3600, 2),
         "boost_h": round((d.get("boost_s") or 0) / 3600, 2),
@@ -135,6 +144,16 @@ def comfort(d: dict, s: dict) -> bool | None:
     if v["inside_normal_avg"] is not None:
         checks.append(v["inside_normal_avg"] >= least)
     return all(checks) if checks else None
+
+
+def calm(d: dict, s: dict) -> bool:
+    """No cycling problem: at most learn_max_starts compressor starts and no short cycles."""
+    return d.get("starts", 0) <= s["learn_max_starts"] and not d.get("short_cycles")
+
+
+def start_costs(d: dict, s: dict) -> float:
+    """Every start costs learn_start_cost, a short cycle twice."""
+    return (d.get("starts", 0) + d.get("short_cycles", 0)) * s["learn_start_cost"]
 
 
 def useful(d: dict, param: str, limit: float = DEFAULT_LIMIT) -> bool:
@@ -165,7 +184,8 @@ def score(param: str, run: str, days: list[dict], s: dict, limit: float = DEFAUL
             continue
         row = rows.setdefault(exp["label"], {"label": exp["label"], "days": 0, "useful_days": 0, "kwh": 0.0,
                                              "cost": 0.0, "degree_days": 0.0, "starts": 0, "comfort_days": 0,
-                                             "comfort_known": 0, "set": exp.get("set", {})})
+                                             "comfort_known": 0, "short": 0, "calm_days": 0, "penalty": 0.0,
+                                             "set": exp.get("set", {})})
         row["days"] += 1
         if not useful(d, param, limit):
             continue
@@ -175,6 +195,9 @@ def score(param: str, run: str, days: list[dict], s: dict, limit: float = DEFAUL
         row["cost"] += v["cost"]
         row["degree_days"] += v["degree_days"]
         row["starts"] += v["starts"]
+        row["short"] += v["short_cycles"]
+        row["calm_days"] += 1 if calm(d, s) else 0
+        row["penalty"] += start_costs(d, s)
         ok = comfort(d, s)
         if ok is not None:
             row["comfort_known"] += 1
@@ -193,6 +216,10 @@ def score(param: str, run: str, days: list[dict], s: dict, limit: float = DEFAUL
             "cost_per_degree_day": round(row["cost"] / dd, 4) if dd else None,
             "comfort": round(row["comfort_days"] / row["comfort_known"], 2) if row["comfort_known"] else None,
             "starts_per_day": round(row["starts"] / n, 1) if n else None,
+            "short_per_day": round(row["short"] / n, 1) if n else None,
+            "calm": round(row["calm_days"] / n, 2) if n else None,
+            # the score: electricity plus the cost of the starts, per degree day
+            "score_per_degree_day": round((row["cost"] + row["penalty"]) / dd, 4) if dd else None,
         })
     order = [v["label"] for v in vs]
     result.sort(key=lambda r: order.index(r["label"]) if r["label"] in order else len(order))
@@ -201,25 +228,31 @@ def score(param: str, run: str, days: list[dict], s: dict, limit: float = DEFAUL
 
 
 def choose(rows: list[dict], s: dict) -> tuple[str | None, str]:
-    """The best variant: cheapest per degree day, warm on time, at least MIN_GAIN cheaper than now."""
-    enough = [r for r in rows if r["useful_days"] >= s["learn_days"] and r["cost_per_degree_day"] is not None]
-    good = [r for r in enough if r["comfort"] is not None and r["comfort"] >= MIN_COMFORT]
+    """The best variant: the lowest score per degree day (electricity + starts), warm on time and calm,
+    at least MIN_GAIN lower than now."""
+    enough = [r for r in rows if r["useful_days"] >= s["learn_days"] and r["score_per_degree_day"] is not None]
+    warm = [r for r in enough if r["comfort"] is not None and r["comfort"] >= MIN_COMFORT]
+    good = [r for r in warm if r["calm"] >= MIN_CALM]
     current = next((r for r in rows if r["current"]), None)
     if current is None or current not in enough:
         return None, "not enough useful days with the current setting yet"
     if not any(r["comfort"] is not None for r in enough):
         return None, "no inside temperature: comfort unknown, nothing chosen"
-    if not good:
+    if not warm:
         return None, "no variant was warm on time often enough"
-    cheapest = min(good, key=lambda r: r["cost_per_degree_day"])
-    if current not in good:
+    if not good:
+        return None, "every variant that was warm enough cycled too often"
+    cheapest = min(good, key=lambda r: r["score_per_degree_day"])
+    if current not in warm:
         return cheapest["label"], "the current setting was not warm on time often enough"
+    if current not in good:
+        return cheapest["label"], "the current setting cycled too often"
     if cheapest is current:
         return current["label"], "the current setting is the cheapest"
-    gain = 1 - cheapest["cost_per_degree_day"] / current["cost_per_degree_day"]
+    gain = 1 - cheapest["score_per_degree_day"] / current["score_per_degree_day"]
     if gain < MIN_GAIN:
         return current["label"], f"{cheapest['label']} only {gain:.0%} cheaper: keep the current setting"
-    return cheapest["label"], f"{gain:.0%} cheaper than the current setting"
+    return cheapest["label"], f"{gain:.0%} cheaper than the current setting (electricity and starts)"
 
 
 # ------------------------------------------------------------------------------------- plan
@@ -277,7 +310,7 @@ def _counts(param: str, done: list[dict], s: dict, limit: float) -> dict[str, in
 # ------------------------------------------------------------------------------------- export
 
 COLUMNS = ["date", "hours", "outside_avg", "degree_days", "inside_avg", "inside_normal_avg", "inside_at_return",
-           "kwh", "cost", "starts", "normal_h", "lowered_h", "boost_h", "export_kwh", "export_cost", "solar_limited_h",
+           "kwh", "cost", "starts", "short_cycles", "run_h", "avg_run_min", "normal_h", "lowered_h", "boost_h", "export_kwh", "export_cost", "solar_limited_h",
            "water_calc_avg", "water_hp_avg", "priced_share"]
 
 
@@ -285,12 +318,12 @@ def to_csv(days: list[dict], s: dict, limit: float = DEFAULT_LIMIT) -> str:
     """One line per day: the values, the experiment and the settings that were used."""
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow([*COLUMNS, "experiment", "variant", "useful", "warm_on_time", *SNAPSHOT])
+    w.writerow([*COLUMNS, "experiment", "variant", "useful", "warm_on_time", "calm", *SNAPSHOT])
     for d in sorted(days, key=lambda d: d["date"]):
         v = day_values(d, limit)
         exp = d.get("experiment") or {}
         ok = comfort(d, s)
         w.writerow([*(v[c] for c in COLUMNS), exp.get("param", ""), exp.get("label", ""),
-                    useful(d, exp.get("param", ""), limit) if exp else "", "" if ok is None else ok,
+                    useful(d, exp.get("param", ""), limit) if exp else "", "" if ok is None else ok, calm(d, s),
                     *((d.get("settings") or {}).get(k, "") for k in SNAPSHOT)])
     return out.getvalue()

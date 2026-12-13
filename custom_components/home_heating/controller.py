@@ -130,6 +130,7 @@ class Controller:
         self.day_log: dict[str, dict] = {}  # date -> sums of that day (learning.day_values)
         self._last_tick: float | None = None
         self._running: bool | None = None  # compressor running at the previous run
+        self._run_start: float | None = None  # when the compressor started
         self._lowered: bool | None = None  # in a work or away period at the previous run
         self._prices: tuple[float, list] | None = None  # (fetched, price slots)
         # learning mode
@@ -507,6 +508,7 @@ class Controller:
             "ventilation": {"active": vent_active, "reason": vent_reason},
             "boiler": {**asdict(boiler), "legionella": self.boiler_state.legionella, "holiday": holiday,
                        "price_plan": self._plan_view()},
+            "cycling": self._cycling_view(now),
             "price_now": dict(zip(("price", "from_sensor"), self._price_now(ts), strict=True)),
             "water_written_to": s["out_water_temp_entity"] if s["outputs_enabled"] and s["hp_enabled"] else None,
             "smart": self._smart_view(smart, used, now),
@@ -549,9 +551,10 @@ class Controller:
         for key in ("total_s", "normal_s", "lowered_s", "boost_s", "kwh", "cost", "outside_sum", "outside_s",
                     "inside_sum", "inside_s", "inside_normal_sum", "inside_normal_s", "solar_limited_s",
                     "export_kwh", "export_cost", "priced_s", "water_calc_sum", "water_calc_s",
-                    "water_hp_sum", "water_hp_s"):
+                    "water_hp_sum", "water_hp_s", "run_s"):
             day.setdefault(key, 0.0)
         day.setdefault("starts", 0)
+        day.setdefault("short_cycles", 0)
         day.setdefault("returns", [])
         return day
 
@@ -570,6 +573,12 @@ class Controller:
         running = power is not None and power > s["min_run_power"]
         if running and self._running is False:
             day["starts"] += 1
+            self._run_start = ts
+        elif not running and self._running and self._run_start is not None:
+            # a run ended: short cycle?
+            if ts - self._run_start < s["short_cycle_minutes"] * 60:
+                day["short_cycles"] += 1
+            self._run_start = None
         self._running = running
         strategy = smart.strategy if smart else "normal"
         lowered = strategy in ("away", "work", "warming up", "leaving")
@@ -589,6 +598,8 @@ class Controller:
             day["lowered_s"] += seconds
         elif strategy.startswith("boost"):
             day["boost_s"] += seconds
+        if running:
+            day["run_s"] += seconds
         if power is not None:
             kwh = max(power, 0) / 1000 * seconds / 3600
             price, from_sensor = self._price_now(ts)
@@ -621,6 +632,13 @@ class Controller:
             if normal:
                 day["inside_normal_sum"] += inside * seconds
                 day["inside_normal_s"] += seconds
+
+    def _cycling_view(self, now: datetime) -> dict:
+        today = self.day_log.get(now.date().isoformat(), {})
+        values = learning_logic.day_values(today) if "date" in today else {}
+        return {"starts": values.get("starts", 0), "short_cycles": values.get("short_cycles", 0),
+                "avg_run_min": values.get("avg_run_min"), "run_h": values.get("run_h", 0),
+                "running": bool(self._running)}
 
     def _grid_import(self, readings: dict[str, Reading], s: dict) -> float | None:
         """Grid power, positive = import."""
@@ -901,6 +919,12 @@ class Controller:
                                        "empty: the water temperature is only calculated")
             else:
                 checks["hp_output"] = ("ok", "")
+        today = self.day_log.get(dt_util.now().date().isoformat(), {})
+        if s["short_cycle_alert"] and today.get("short_cycles", 0) >= s["short_cycle_alert"]:
+            checks["cycling"] = ("warning", f"Heat pump short cycling: {today['short_cycles']} runs shorter than "
+                                 f"{s['short_cycle_minutes']:g} min today ({today.get('starts', 0)} starts)")
+        else:
+            checks["cycling"] = ("ok", "")
         if "solar" in parts:
             devices += [s["solar_limit_entity"]]
             if not s["solar_limit_entity"] or not s["solar_rated_power"]:

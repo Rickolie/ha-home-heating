@@ -203,6 +203,8 @@ class HomeHeatingPanel extends HTMLElement {
       row("Mode", `${fmt(ff.mode)} (${fmt(ff.demand)})`),
       row("Water temperature", fmt(ff.water_temp, "°C")),
       row("Written to", d.water_written_to || "not written (only calculated)"),
+      d.cycling ? row("Starts today", `${d.cycling.starts}${d.cycling.short_cycles ? `, ${d.cycling.short_cycles} short` : ""}`
+        + `${d.cycling.avg_run_min ? `, runs ${d.cycling.avg_run_min} min on average` : ""}`) : null,
       row("Heating curve", fmt(ff.curve_source)),
       row("Outside used", `${fmt(ff.outside_temp_used, "°C")} (${fmt(ff.outside_source)})`),
       ff.details && ff.details.offset ? row("Water temperature offset", fmt(ff.details.offset, "°C")) : null,
@@ -450,14 +452,17 @@ class HomeHeatingPanel extends HTMLElement {
     return el("div", {},
       el("table", { class: "results" },
         el("tr", {}, el("th", {}, "Variant"), el("th", { class: "value" }, "Days (useful)"), el("th", { class: "value" }, "€ per degree day"),
-          el("th", { class: "value" }, "kWh per degree day"), el("th", { class: "value" }, "Warm on time"), el("th", { class: "value" }, "Starts per day"), el("th", {})),
+          el("th", { class: "value" }, "kWh per degree day"), el("th", { class: "value" }, "Warm on time"), el("th", { class: "value" }, "Starts per day"),
+          el("th", { class: "value" }, "Calm"), el("th", { class: "value" }, "Score per degree day"), el("th", {})),
         variants.map((v) => el("tr", { class: v.label === best ? "best" : "" },
           el("td", {}, v.label, v.label === best ? " ★" : ""),
           el("td", { class: "value" }, `${v.days} (${v.useful_days})`),
           el("td", { class: "value" }, v.cost_per_degree_day == null ? "–" : `€ ${v.cost_per_degree_day.toFixed(3)}`),
           el("td", { class: "value" }, fmt(v.kwh_per_degree_day)),
           el("td", { class: "value" }, v.comfort == null ? "–" : `${Math.round(v.comfort * 100)} %`),
-          el("td", { class: "value" }, fmt(v.starts_per_day)),
+          el("td", { class: "value" }, v.starts_per_day == null ? "–" : `${fmt(v.starts_per_day)}${v.short_per_day ? ` (${fmt(v.short_per_day)} short)` : ""}`),
+          el("td", { class: "value" }, v.calm == null ? "–" : `${Math.round(v.calm * 100)} %`),
+          el("td", { class: "value" }, v.score_per_degree_day == null ? "–" : `€ ${v.score_per_degree_day.toFixed(3)}`),
           el("td", {}, !live && v.set && Object.keys(v.set).length && !v.current
             ? el("button", { onclick: () => this._useVariant(result, v.label) }, "Use") : null)))),
       el("p", { class: "muted" }, result.reason ? `${best ? `Best: ${best}. ` : ""}${result.reason}${result.applied ? " (saved as setting)" : ""}.` : ""));
@@ -482,6 +487,7 @@ class HomeHeatingPanel extends HTMLElement {
       ln.running ? el("div", {}, el("h3", {}, `Running: ${ln.running.title}, since ${ln.running.run}`), this._resultTable(ln.running, true)) : null,
       Object.values(ln.results || {}).map((r) => el("div", {}, el("h3", {}, `${r.title}: finished ${r.finished || ""}`), this._resultTable(r, false))),
       el("p", { class: "muted legend-note" }, `Degree days: below ${fmt(ln.limit, "°C")} outside (the heating limit from the History). `
+        + "Calm: days with few compressor starts and no short cycles. Score: electricity plus the cost per start, per degree day; the best variant has the lowest score. "
         + "Useful days: a whole day with the variant, enough heating, and for the level and change time a work or away period."));
 
     const rows = (log.days || []).slice(-60).reverse();
@@ -506,7 +512,7 @@ class HomeHeatingPanel extends HTMLElement {
           el("td", { class: "value" }, fmt(r.kwh)),
           el("td", { class: "value", title: r.priced_share < 0.9 ? "mostly the fixed price: no price from the price sensor" : "" },
             `€ ${(r.cost || 0).toFixed(2)}${r.priced_share !== null && r.priced_share < 0.9 ? " *" : ""}`),
-          el("td", { class: "value" }, fmt(r.starts)),
+          el("td", { class: "value" }, `${fmt(r.starts)}${r.short_cycles ? ` (${r.short_cycles} short)` : ""}`),
           el("td", { class: "value" }, fmt(r.lowered_h)),
           el("td", { class: "value" }, fmt(r.boost_h)),
           el("td", { class: "value" }, fmt((r.settings || {}).change_hours)),
