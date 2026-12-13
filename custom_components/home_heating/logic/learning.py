@@ -131,6 +131,8 @@ def day_values(d: dict, limit: float = DEFAULT_LIMIT) -> dict:
         "solar_limited_h": round((d.get("solar_limited_s") or 0) / 3600, 2),
         "water_calc_avg": _avg(d, "water_calc"),
         "water_hp_avg": _avg(d, "water_hp"),
+        "boiler_room_kwh": round(d.get("boiler_room_kwh") or 0.0, 2),
+        "boiler_cv_kwh": round(d.get("boiler_cv_kwh") or 0.0, 2),
         "priced_share": round((d.get("priced_s") or 0) / d["total_s"], 2) if d.get("total_s") else None,
     }
 
@@ -311,7 +313,7 @@ def _counts(param: str, done: list[dict], s: dict, limit: float) -> dict[str, in
 
 COLUMNS = ["date", "hours", "outside_avg", "degree_days", "inside_avg", "inside_normal_avg", "inside_at_return",
            "kwh", "cost", "starts", "short_cycles", "run_h", "avg_run_min", "normal_h", "lowered_h", "boost_h", "export_kwh", "export_cost", "solar_limited_h",
-           "water_calc_avg", "water_hp_avg", "priced_share"]
+           "water_calc_avg", "water_hp_avg", "priced_share", "boiler_room_kwh", "boiler_cv_kwh"]
 
 
 def to_csv(days: list[dict], s: dict, limit: float = DEFAULT_LIMIT) -> str:

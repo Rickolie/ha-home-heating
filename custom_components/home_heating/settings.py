@@ -499,6 +499,33 @@ SECTIONS = [
         ],
     },
     {
+        "id": "boiler_loss",
+        "tab": "Boiler",
+        "title": "Boiler heat loss",
+        "help": (
+            "Measures how much heat the boiler loses: to the room (insulation) and into the CV water through the "
+            "closed valve or the heat exchanger. Heat leaking into the CV warms the heat pump water, so the heat "
+            "pump stops earlier; when cooling, the heat pump has to cool that heat away as well.\n\n"
+            "How it works:\n"
+            "- While the element is off, the valve is closed and nobody taps hot water, the boiler only cools down. "
+            "Every 2 hours the cooling (°C per hour) times the volume gives the lost power in W.\n"
+            "- Faster cooling than 2 °C per hour means hot water was tapped: left out.\n"
+            "- Periods with different CV temperatures separate the two: loss to the room in W per °C (boiler minus "
+            "inside temperature) and leak into the CV in W per °C (boiler minus CV water). Usually after a few "
+            "nights; the Status page shows the result and the loss now, the day log the kWh per day.\n"
+            "- Needs the boiler, CV water and inside temperature inputs and the valve entity; the boiler does not "
+            "need to be controlled by Home Heating."
+        ),
+        "fields": [
+            {"key": "boiler_volume", "type": "number", "default": 120, "min": 10, "max": 1000, "step": 10, "unit": "L",
+             "label": "Boiler volume"},
+            {"key": "boiler_leak_check_minutes", "type": "number", "default": 15, "min": 0, "max": 240, "step": 5,
+             "unit": "min", "label": "Warn when heat leaks into the CV for",
+             "help": "Valve closed, boiler at least 10 °C warmer than the CV water, and the CV water above the heat "
+             "pump set point while it should heat. 0: no warning."},
+        ],
+    },
+    {
         "id": "solar",
         "tab": "Solar",
         "title": "Solar limit",

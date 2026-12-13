@@ -46,6 +46,7 @@ from .const import (
     VERSION,
 )
 from .logic import boiler as boiler_logic
+from .logic import boiler_loss as loss_logic
 from .logic import feedforward as ff_logic
 from .logic import history as history_logic
 from .logic import learning as learning_logic
@@ -75,6 +76,7 @@ class Action:
     first: bool = False  # switched off: before the others
 
 
+LEAK_MIN_DIFF = 10.0  # °C boiler warmer than the CV water before a leak can matter
 CHANGED_OUTSIDE_WARN_S = 3600  # warn this long after a device was last changed by someone else
 
 
@@ -129,6 +131,11 @@ class Controller:
         self.command_failures: dict[str, str] = {}
         self.followed: dict[str, dict] = {}  # entity -> last command the device took
         self.changed_outside: dict[str, dict] = {}  # entity -> {at, message}: changed by someone else
+        # boiler heat loss: measured periods, the fit, the period being measured, the leak warning
+        self.boiler_loss: dict = {"periods": [], "fit": loss_logic.fit([])}
+        self._loss_window: dict | None = None
+        self._loss_last: float | None = None
+        self._leak_since: float | None = None
         self.element_check: tuple[float, float] | None = None  # (since, boiler temp) while the element heats
         self.boiler_heating_problem: str | None = None
         self.actions_log: deque[dict] = deque(maxlen=30)
@@ -238,6 +245,7 @@ class Controller:
         self.learning = {**self.learning, **(data.get("learning") or {})}
         self.upload = data.get("upload") or {}
         self.solar_cycle = data.get("solar_cycle")
+        self.boiler_loss = {**self.boiler_loss, **(data.get("boiler_loss") or {})}
         forecast = data.get("forecast") or {}
         if forecast.get("points"):
             self.forecast = [tuple(p) for p in forecast["points"]]
@@ -260,6 +268,7 @@ class Controller:
             "learning": self.learning,
             "upload": self.upload,
             "solar_cycle": self.solar_cycle,
+            "boiler_loss": self.boiler_loss,
         }
 
     # ----------------------------------------------------------------------------- reading
@@ -499,6 +508,8 @@ class Controller:
             s, self.boiler_state,
         )
 
+        loss_view = self._boiler_loss(now, ts, readings, ff)
+
         # 3. Outputs
         actions: list[Action] = []
         if s["hp_enabled"] and ff.available:
@@ -526,6 +537,7 @@ class Controller:
             "boiler": {**asdict(boiler), "legionella": self.boiler_state.legionella, "holiday": holiday,
                        "price_plan": self._plan_view()},
             "cycling": self._cycling_view(now),
+            "boiler_loss": loss_view,
             "price_now": dict(zip(("price", "from_sensor"), self._price_now(ts), strict=True)),
             "water_written_to": s["out_water_temp_entity"] if s["outputs_enabled"] and s["hp_enabled"] else None,
             "smart": self._smart_view(smart, used, now),
@@ -568,7 +580,7 @@ class Controller:
         for key in ("total_s", "normal_s", "lowered_s", "boost_s", "kwh", "cost", "outside_sum", "outside_s",
                     "inside_sum", "inside_s", "inside_normal_sum", "inside_normal_s", "solar_limited_s",
                     "export_kwh", "export_cost", "priced_s", "water_calc_sum", "water_calc_s",
-                    "water_hp_sum", "water_hp_s", "run_s"):
+                    "water_hp_sum", "water_hp_s", "run_s", "boiler_room_kwh", "boiler_cv_kwh"):
             day.setdefault(key, 0.0)
         day.setdefault("starts", 0)
         day.setdefault("short_cycles", 0)
@@ -649,6 +661,76 @@ class Controller:
             if normal:
                 day["inside_normal_sum"] += inside * seconds
                 day["inside_normal_s"] += seconds
+
+    def _valve_closed(self) -> bool | None:
+        """The heat exchanger valve is closed (its set point near 'Valve set point closed'); None: unknown."""
+        st = self.hass.states.get(self.s["valve_entity"]) if self.s["valve_entity"] else None
+        setpoint = _float(st.attributes.get("temperature")) if st is not None else None
+        if setpoint is None:
+            return None
+        return setpoint <= (self.s["valve_closed"] + self.s["valve_open"]) / 2
+
+    def _boiler_loss(self, now: datetime, ts: float, readings: dict[str, Reading],
+                     ff: ff_logic.FeedforwardResult) -> dict:
+        """Measure the boiler heat loss while it only cools down; the loss and leak now; the day sums;
+        and whether heat leaking into the CV keeps the heat pump from heating."""
+        s = self.s
+        boiler, cv = readings["in_boiler_temp"].value, readings["in_cv_temp"].value
+        room = readings["in_inside_temp"].value
+        valve_closed = self._valve_closed()
+        element = self._state(s["element_switch"])
+        element_off = not s["element_switch"] or element == "off"
+        reason = None
+        if boiler is None or cv is None or room is None:
+            reason = "needs the boiler, CV water and inside temperature"
+        elif not valve_closed:
+            reason = "valve open or unknown"
+        elif not element_off:
+            reason = "element on or unknown"
+
+        # 1. measure: one period of WINDOW_H hours while the boiler only cools down
+        if reason:
+            self._loss_window = None
+        elif self._loss_window is None:
+            self._loss_window = loss_logic.window_start(ts, boiler, room, cv)
+        else:
+            loss_logic.add_sample(self._loss_window, boiler, room, cv)
+            if ts - self._loss_window["start"] >= loss_logic.WINDOW_H * 3600:
+                period = loss_logic.finish(self._loss_window, ts, boiler, s["boiler_volume"])
+                if period:
+                    self.boiler_loss["periods"] = [*self.boiler_loss["periods"], period][-loss_logic.MAX_PERIODS:]
+                    self.boiler_loss["fit"] = loss_logic.fit(self.boiler_loss["periods"])
+                self._loss_window = loss_logic.window_start(ts, boiler, room, cv)
+
+        # 2. the loss now, and per day
+        fit = self.boiler_loss["fit"]
+        current = loss_logic.now(fit, boiler, room, cv, bool(valve_closed))
+        last, self._loss_last = self._loss_last, ts
+        if last is not None and ts > last:
+            hours = min(ts - last, 3 * s["update_interval"]) / 3600
+            day = self._day(now)
+            if current["room_w"] is not None:
+                day["boiler_room_kwh"] += current["room_w"] / 1000 * hours
+            if current["cv_w"] is not None:
+                day["boiler_cv_kwh"] += current["cv_w"] / 1000 * hours
+
+        # 3. leak warning: valve closed, boiler clearly warmer, CV water already above the heat pump's set point
+        setpoint = readings["in_water_target_temp"].value
+        setpoint = ff.water_temp if setpoint is None else setpoint
+        leaking = (s["boiler_leak_check_minutes"] > 0 and valve_closed and ff.demand == "heat"
+                   and None not in (boiler, cv, setpoint) and boiler - cv >= LEAK_MIN_DIFF and cv > setpoint + 0.5)
+        self._leak_since = (self._leak_since or ts) if leaking else None
+        warning = None
+        if leaking and ts - self._leak_since >= s["boiler_leak_check_minutes"] * 60:
+            watts = f", about {current['cv_w']} W" if current["cv_w"] is not None else ""
+            warning = (f"Heat leaks from the boiler into the CV{watts}: boiler {boiler:.1f} °C, CV water {cv:.1f} °C "
+                       f"is above the heat pump set point {setpoint:.1f} °C with the valve closed. The heat pump "
+                       "stops because the water is already warm enough.")
+        today = self.day_log.get(now.date().isoformat(), {})
+        return {**fit, "room_w": current["room_w"], "cv_w": current["cv_w"], "measuring": reason is None,
+                "not_measuring": reason, "warning": warning, "volume": s["boiler_volume"],
+                "today_room_kwh": round(today.get("boiler_room_kwh", 0.0), 2),
+                "today_cv_kwh": round(today.get("boiler_cv_kwh", 0.0), 2)}
 
     def _cycling_view(self, now: datetime) -> dict:
         today = self.day_log.get(now.date().isoformat(), {})
@@ -1015,6 +1097,8 @@ class Controller:
             checks[f"command_{entity_id}"] = ("error", message)
         for entity_id in self.commands:
             checks.setdefault(f"command_{entity_id}", ("ok", ""))
+        leak = (self.data or {}).get("boiler_loss", {}).get("warning")
+        checks["boiler_leak"] = ("warning", leak) if leak else ("ok", "")
         for entity_id, change in list(self.changed_outside.items()):
             if ts - change["at"] < CHANGED_OUTSIDE_WARN_S:
                 checks[f"outside_{entity_id}"] = ("warning", change["message"])

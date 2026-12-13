@@ -232,7 +232,8 @@ class HomeHeatingPanel extends HTMLElement {
       plan && plan.slots && plan.slots.length
         ? el("div", { class: "muted" }, plan.slots.map((s) => `${s[0].slice(11, 16)}–${s[1].slice(11, 16)} €${s[2]}`).join(", "))
         : null,
-      b.available === false ? el("div", { class: "note" }, b.reason) : null);
+      b.available === false ? el("div", { class: "note" }, b.reason) : null,
+      this._boilerLossRows(d.boiler_loss || {}));
 
     const inputs = card("Inputs",
       el("table", {},
@@ -291,6 +292,23 @@ class HomeHeatingPanel extends HTMLElement {
 
     return el("div", { class: "grid" }, watchdog, heat, smart, this._solarCard(), learning, boiler, inputs, history, actions,
       el("div", { class: "muted footer" }, `Home Heating ${fmt(d.version)} · updated ${fmt((d.updated || "").slice(11, 19))}`));
+  }
+
+  _boilerLossRows(l) {
+    // heat loss of the boiler: measured coefficients, the loss now and today
+    const row = (label, value) => el("div", { class: "row" }, el("span", { class: "label" }, label), el("span", {}, value));
+    const w = (x) => (x === null || x === undefined ? "–" : `${x} W`);
+    const coef = l.to_room === null || l.to_room === undefined ? null
+      : `${l.to_room} W/°C to the room, ${l.to_cv} W/°C into the CV`;
+    return [
+      el("h3", {}, "Heat loss"),
+      row("Measured", coef || "not yet"),
+      l.note ? el("div", { class: "muted" }, l.note) : null,
+      coef ? row("Now", `${w(l.room_w)} to the room, ${l.cv_w === null ? "– (valve open)" : w(l.cv_w)} into the CV`) : null,
+      coef ? row("Today", `${fmt(l.today_room_kwh, "kWh")} to the room, ${fmt(l.today_cv_kwh, "kWh")} into the CV`) : null,
+      row("Measuring", l.measuring ? "yes (boiler cools down)" : `no: ${fmt(l.not_measuring)}`),
+      l.warning ? el("div", { class: "note" }, l.warning) : null,
+    ];
   }
 
   _label(key) {
