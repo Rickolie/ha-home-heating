@@ -153,6 +153,7 @@ class Controller:
     async def async_start(self) -> None:
         await self._async_restore()
         self._schedule()
+        self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_action", self._async_button))
 
     async def async_started(self) -> None:
         """Home Assistant is running: fill the 24 h average and get forecast and history."""
@@ -1168,13 +1169,39 @@ class Controller:
                 await self._async_mqtt("presence/question", {"person": name, "question": question, "date": tomorrow},
                                        retain=False)
             if s["presence_notify_service"]:
-                domain, _, service = s["presence_notify_service"].partition(".")
-                try:
-                    await self.hass.services.async_call(domain, service, {"message": question, "title": "Home Heating"},
-                                                        blocking=True)
-                except Exception as err:  # noqa: BLE001 - reported by the watchdog
-                    self.presence["error"] = f"{s['presence_notify_service']} failed: {err}"
+                await self._async_notify(s["presence_notify_service"], {"message": question, "title": "Home Heating"})
+            await self._async_phone(name, question, presence_logic.question_buttons(tomorrow, name))
         await self.async_tick()
+
+    async def _async_notify(self, service_id: str, data: dict) -> None:
+        domain, _, service = service_id.partition(".")
+        try:
+            if not self.hass.services.has_service(domain, service):
+                raise ValueError("this notify action does not exist")
+            await self.hass.services.async_call(domain, service, data, blocking=True)
+        except Exception as err:  # noqa: BLE001 - reported by the watchdog
+            self.presence["error"] = f"{service_id} failed: {err}"
+
+    async def _async_phone(self, name: str, message: str, buttons: list[dict]) -> None:
+        """A notification in the person's Home Assistant app. The same tag: a new one replaces the previous."""
+        service = presence_logic.phones(self.s["presence_phones"]).get(name)
+        if not service:
+            return
+        data = {"tag": presence_logic.notification_tag(name)}
+        if buttons:
+            data["actions"] = buttons
+        await self._async_notify(service, {"title": "Home Heating", "message": message, "data": data})
+
+    async def _async_button(self, event) -> None:
+        """A tapped button in the Home Assistant app."""
+        parsed = presence_logic.parse_action(event.data.get("action"))
+        if parsed is None:
+            return
+        date, name, answer = parsed
+        if date != self.presence.get("date"):
+            await self._async_phone(name, f"This question was for {date}; the answer is not used.", [])
+            return
+        await self.async_presence_answer(name, answer)
 
     async def async_presence_answer(self, person: str, answer) -> str:
         """An answer: yes / no / no and a number of days. Returns what was understood."""
@@ -1192,6 +1219,8 @@ class Controller:
             self.presence["answers"] = {**self.presence.get("answers", {}), name: days}
             result = f"{name}: {presence_logic.describe(days)} on {self.presence['date']}"
             await self._async_create_away_event()
+            await self._async_phone(name, presence_logic.confirm_text(days),
+                                    presence_logic.confirm_buttons(self.presence["date"], name, days))
         await self._async_mqtt("presence/status", {"result": result, **self.presence}, retain=True)
         await self.async_tick()
         return result
@@ -1202,10 +1231,15 @@ class Controller:
         names = presence_logic.people(s["presence_people"])
         result = presence_logic.summary(self.presence.get("answers", {}), names)
         date = self.presence.get("date")
-        if not result or not date or date in self.presence.get("created", []) or not s["away_calendar"]:
+        if not result or not date or not s["away_calendar"]:
             return
         kind, days = result
         start = dt_util.parse_date(date)
+        made = self.presence.get("created_days", {}).get(date)  # days of away already added, 0: a work period
+        if date in self.presence.get("created", []):
+            if kind != "away" or made is None or days <= made:
+                return
+            start, days = start + timedelta(days=made), days - made  # longer away: add the extra days
         description = ", ".join(f"{n}: {presence_logic.describe(d)}" for n, d in self.presence["answers"].items())
         if kind == "away":
             event = {"summary": f"{s['away_word']} (from the answers)", "start_date": start.isoformat(),
@@ -1222,7 +1256,11 @@ class Controller:
                 {"entity_id": s["away_calendar"], "description": description, **event},
                 blocking=True,
             )
-            self.presence["created"] = [*self.presence.get("created", [])[-30:], date]
+            self.presence["created"] = [*[d for d in self.presence.get("created", []) if d != date][-30:], date]
+            made_days = self.presence.get("created_days", {})
+            total = (made or 0) + days if kind == "away" else 0
+            self.presence["created_days"] = {**{d: v for d, v in made_days.items() if d in self.presence["created"]},
+                                             date: total}
             await self.async_refresh_calendar()
         except Exception as err:  # noqa: BLE001 - reported by the watchdog
             self.presence["error"] = f"could not add the away period to {s['away_calendar']}: {err}"

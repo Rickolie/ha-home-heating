@@ -67,3 +67,64 @@ def summary(answers: dict[str, int], names: list[str]) -> tuple[str, int] | None
 
 def describe(days: int) -> str:
     return "home" if days == 0 else "at work" if days == WORK_DAY else f"away {days} day(s)"
+
+
+# ----------------------------------------------------------------------------- Home Assistant app
+
+ACTION_PREFIX = "HOME_HEATING_PRESENCE"
+EXTRA_DAYS = (2, 3, 7)  # buttons after "no": longer away
+
+
+def phones(text: str) -> dict[str, str]:
+    """Per person the notify action of the Home Assistant app.
+
+    "Rick: notify.mobile_app_pixel_8, Anna: mobile_app_s23" -> {"Rick": "notify.mobile_app_pixel_8", ...}
+    """
+    result = {}
+    for part in (text or "").split(","):
+        name, _, service = part.partition(":")
+        name, service = name.strip(), service.strip()
+        if name and service:
+            result[name] = service if "." in service else f"notify.{service}"
+    return result
+
+
+def action_id(date: str, name: str, answer: str) -> str:
+    """The button's action, sent back by the app when it is tapped."""
+    return f"{ACTION_PREFIX}|{date}|{name}|{answer}"
+
+
+def parse_action(action) -> tuple[str, str, str] | None:
+    """(date, name, answer) from a tapped button, None when it is not ours."""
+    parts = str(action or "").split("|")
+    if len(parts) != 4 or parts[0] != ACTION_PREFIX:
+        return None
+    return parts[1], parts[2], parts[3]
+
+
+def question_buttons(date: str, name: str) -> list[dict]:
+    """Yes / Work / No (Android shows at most three buttons)."""
+    return [{"action": action_id(date, name, answer), "title": title}
+            for answer, title in (("yes", "Yes"), ("work", "Work"), ("no", "No"))]
+
+
+def confirm_buttons(date: str, name: str, days: int) -> list[dict]:
+    """After an away answer: buttons to make it longer."""
+    if days < 1:
+        return []
+    return [{"action": action_id(date, name, f"no {d}"), "title": "1 week" if d == 7 else f"{d} days"}
+            for d in EXTRA_DAYS if d > days]
+
+
+def confirm_text(days: int) -> str:
+    if days == 0:
+        return "Home tomorrow ✓"
+    if days == WORK_DAY:
+        return "At work tomorrow, home in the evening ✓"
+    away = "Away tomorrow" if days == 1 else f"Away {days} days from tomorrow"
+    return f"{away} ✓" + (" Longer away? Tap below." if days < max(EXTRA_DAYS) else "")
+
+
+def notification_tag(name: str) -> str:
+    """The same tag for question and confirmation: the confirmation replaces the question."""
+    return "home_heating_presence_" + re.sub(r"\W+", "_", name.lower())

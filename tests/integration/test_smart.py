@@ -142,3 +142,50 @@ async def test_work_answers_add_a_work_period(hass: HomeAssistant, mqtt_mock) ->
     assert len(events) == 1 and events[0]["summary"] == "Work (from the answers)"
     tomorrow = (dt_util.now() + timedelta(days=1)).date().isoformat()
     assert events[0]["start"].startswith(f"{tomorrow}T08:00") and events[0]["end"].startswith(f"{tomorrow}T17:00")
+
+
+async def test_presence_buttons_in_the_home_assistant_app(hass: HomeAssistant) -> None:
+    events = fake_calendar(hass, [])
+    sent = []
+    hass.services.async_register("notify", "mobile_app_pixel", lambda call: sent.append(dict(call.data)))
+    entry = await setup(hass, {OUTSIDE: "5"}, stub_devices=False, smart_enabled=True, away_calendar=CALENDAR,
+                        presence_enabled=True, presence_people="Rick", presence_phones="Rick: mobile_app_pixel")
+    c = entry.runtime_data
+    await c.async_ask_presence()
+    await hass.async_block_till_done()
+    tomorrow = (dt_util.now() + timedelta(days=1)).date()
+    question = sent[-1]
+    assert question["message"].startswith("Rick, will you be at home tomorrow?")
+    assert [b["title"] for b in question["data"]["actions"]] == ["Yes", "Work", "No"]
+    assert question["data"]["tag"] == "home_heating_presence_rick"
+
+    # tap No: away tomorrow, the confirmation replaces the question and offers longer
+    hass.bus.async_fire("mobile_app_notification_action", {"action": question["data"]["actions"][2]["action"]})
+    await hass.async_block_till_done()
+    assert c.presence["answers"] == {"Rick": 1}
+    assert (events[0]["start"], events[0]["end"]) == (tomorrow.isoformat(), (tomorrow + timedelta(days=1)).isoformat())
+    confirm = sent[-1]
+    assert confirm["message"].startswith("Away tomorrow ✓") and confirm["data"]["tag"] == question["data"]["tag"]
+    assert [b["title"] for b in confirm["data"]["actions"]] == ["2 days", "3 days", "1 week"]
+
+    # tap 3 days: the away period is made longer with the extra days
+    hass.bus.async_fire("mobile_app_notification_action", {"action": confirm["data"]["actions"][1]["action"]})
+    await hass.async_block_till_done()
+    assert c.presence["answers"] == {"Rick": 3}
+    assert (events[1]["start"], events[1]["end"]) == ((tomorrow + timedelta(days=1)).isoformat(),
+                                                      (tomorrow + timedelta(days=3)).isoformat())
+    assert sent[-1]["message"].startswith("Away 3 days from tomorrow ✓")
+
+    # a button of an old question, and other apps' buttons, are ignored
+    hass.bus.async_fire("mobile_app_notification_action", {"action": "HOME_HEATING_PRESENCE|2020-01-01|Rick|yes"})
+    hass.bus.async_fire("mobile_app_notification_action", {"action": "SOMETHING_ELSE"})
+    await hass.async_block_till_done()
+    assert c.presence["answers"] == {"Rick": 3} and len(events) == 2
+    assert "not used" in sent[-1]["message"]
+
+
+async def test_presence_phone_that_does_not_exist(hass: HomeAssistant) -> None:
+    entry = await setup(hass, {OUTSIDE: "5"}, stub_devices=False, presence_enabled=True, presence_people="Rick",
+                        presence_phones="Rick: notify.mobile_app_gone")
+    await entry.runtime_data.async_ask_presence()
+    assert "notify.mobile_app_gone failed: this notify action does not exist" in entry.runtime_data.presence["error"]

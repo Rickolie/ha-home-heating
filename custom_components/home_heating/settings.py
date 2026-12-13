@@ -276,8 +276,8 @@ SECTIONS = [
         "tab": "Smart heating",
         "title": "Presence question",
         "help": (
-            "Every evening each person gets 'Will you be at home tomorrow?' via MQTT (for Node-RED / Signal) "
-            "and/or a notify service. Answers: yes, work (away during working hours, home in the evening), no "
+            "Every evening each person gets 'Will you be at home tomorrow?' in the Home Assistant app with answer "
+            "buttons, and/or via MQTT (for Node-RED / Signal) or a notify service. Answers: yes, work (away during working hours, home in the evening), no "
             "(1 day), or no and a number of days (e.g. 'no 3'), back via MQTT topic <base>/presence/answer "
             "{\"person\": \"Rick\", \"answer\": \"no 3\"} or the action home_heating.presence_answer.\n\n"
             "When everybody is away, the away period is added to the calendar; when everybody is away or at work, "
@@ -292,8 +292,14 @@ SECTIONS = [
              "default": "{person}, will you be at home tomorrow? Answer yes, work, no, or no and a number of days (no 3)."},
             {"key": "presence_mqtt", "requires": "presence_enabled", "type": "bool", "default": True, "label": "Send the question on MQTT",
              "help": "Topic <base>/presence/question with {person, question, date}; Node-RED sends it via Signal."},
-            {"key": "presence_notify_service", "requires": "presence_enabled", "type": "text", "default": "", "label": "Send the question with",
-             "help": "A notify action, e.g. notify.signal. Empty: not used."},
+            {"key": "presence_phones", "requires": "presence_enabled", "type": "text", "default": "",
+             "label": "Phones (Home Assistant app)",
+             "help": "Per person the notify action of the Home Assistant app, e.g. 'Rick: notify.mobile_app_pixel_8, "
+             "Anna: notify.mobile_app_galaxy_s23'. The question comes with the buttons Yes / Work / No; after No, "
+             "buttons for 2 days, 3 days or 1 week. Tapping a button needs a connection to Home Assistant "
+             "(home network, Tailscale or Home Assistant Cloud)."},
+            {"key": "presence_notify_service", "requires": "presence_enabled", "type": "text", "default": "", "label": "Also send the question with",
+             "help": "A notify action without buttons, e.g. notify.signal. Empty: not used."},
         ],
     },
     {

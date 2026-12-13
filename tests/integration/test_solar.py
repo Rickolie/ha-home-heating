@@ -6,6 +6,7 @@ from unittest.mock import patch
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from custom_components.home_heating.logic.boiler import WEEKDAYS
 from tests.integration.test_controller import ELEMENT, calls, setup, tick  # noqa: F401
 
 PRICE, P1, SOC, LIMIT = "sensor.zonneplan_current_return_price", "sensor.p1_meter_power", "sensor.soc", "number.inverter_limit"
@@ -25,7 +26,8 @@ async def test_boiler_first_then_limit_once_per_cycle(hass: HomeAssistant, calls
               LIMIT: ("100", {"min": 0, "max": 100})}
     entry = await setup(hass, states, outputs_enabled=True, boiler_enabled=True, solar_enabled=True,
                         solar_limit_entity=LIMIT, solar_rated_power=5000, in_battery_soc=[SOC],
-                        in_solar_power=[], solar_boiler_temp=60)
+                        in_solar_power=[], solar_boiler_temp=60,
+                        legionella_weekday=WEEKDAYS[(dt_util.now().weekday() + 1) % 7])  # no legionella run today
     c = entry.runtime_data
     solar = c.status()["solar"]
     assert solar["stage"] == "boiler"
