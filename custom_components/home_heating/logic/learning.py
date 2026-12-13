@@ -29,7 +29,7 @@ import io
 from datetime import date as date_cls
 
 PARAMS = ["level", "change", "boost", "curve"]
-TITLES = {"level": "Lowering level", "change": "Change time", "boost": "Boosts", "curve": "Water temperature offset"}
+TITLES = {"level": "Away and work temperatures", "change": "Change time", "boost": "Boost", "curve": "Water temperature offset"}
 LEVEL_KEYS = ["work_temp", "away_short_temp", "away_mid_temp", "away_long_temp"]
 BOOST_KEYS = ["boost_price_enabled", "boost_solar_enabled", "boost_cop_enabled"]
 # the settings stored with every day

@@ -115,6 +115,10 @@ SECTIONS = [
              "default": [{"outside": -20, "water": 50}, {"outside": -10, "water": 44}, {"outside": 0, "water": 38},
                          {"outside": 10, "water": 27}, {"outside": 20, "water": 18}],
              "help": "Water temperature per outside temperature, linear in between, the end value beyond the table."},
+            {"key": "table_inside_temp", "type": "number", "default": 20, "min": 14, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "The lookup table is for inside temperature",
+             "help": "With a target temperature (Target temperature tab) the table is shifted for other targets, "
+             "by (1 - slope of the table) °C water per °C inside."},
             {"key": "curve_offset", "type": "number", "default": 0, "min": -5, "max": 5, "step": 0.5, "unit": "°C",
              "label": "Water temperature offset",
              "help": "Added to the heating curve (manual or history), not to the simple day schedule or cooling."},
@@ -179,55 +183,98 @@ SECTIONS = [
         ],
     },
     {
+        "id": "cycling",
+        "tab": "Heat pump",
+        "title": "Compressor cycling",
+        "help": "Starts and short runs per day, on the Status page and in the day log. Experiments also use them.",
+        "fields": [
+            {"key": "short_cycle_minutes", "type": "number", "default": 30, "min": 5, "max": 120, "step": 5,
+             "unit": "min", "label": "A short cycle is a run shorter than"},
+            {"key": "short_cycle_alert", "type": "number", "default": 3, "min": 0, "max": 50, "step": 1,
+             "label": "Warn from short cycles per day", "help": "Watchdog warning. 0: no warning."},
+        ],
+    },
+    {
         "id": "smart",
-        "tab": "Smart heating",
+        "tab": "Target temperature",
         "title": "Target inside temperature",
         "help": (
-            "Smart heating chooses a target inside temperature; the heat pump feedforward turns it into the water "
-            "temperature: the history curve for that inside temperature, or your lookup table shifted for it. "
-            "In this order:\n"
-            "- Away: an event in the calendar whose title contains the away word is running. The longer the away "
-            "period, the lower the temperature. On the day you leave you are still home in the morning: until the "
-            "leave time it stays at least the set temperature.\n"
-            "- Work: an event whose title contains the work word: the work temperature.\n"
-            "- Boost: during the cheapest hours of the day or with enough expected solar power, or when the COP "
-            "will be clearly lower in a few hours (colder forecast): heat the house up to the boost temperature now.\n"
-            "- Otherwise the normal inside temperature.\n\n"
-            "Change time: every change of the target is gradual. It goes in a straight line to the new value in "
-            "the change time, after you leave and after a boost starts or ends. Before you come home it starts "
-            "the change time earlier, so it is back at normal when you come home. The water temperature follows "
-            "the target, so the compressor runs down and up instead of stopping and restarting hard. Switching "
-            "off, and between heating and cooling, is immediate.\n\n"
-            "Days on which smart heating changed the target for more than 10 % of the day (work, boost) are left "
-            "out of the history curves: their daily averages mix two situations."
+            "Which inside temperature you want at each moment. The heat pump curve (Heat pump tab) turns it into "
+            "a water temperature. The first that applies wins:\n"
+            "- 1. Away: a calendar event with the away word is running → the away temperature.\n"
+            "- 2. Work: a calendar event with the work word is running → the work temperature.\n"
+            "- 3. Boost: electricity is cheap, there is solar power, or it gets colder soon → the boost temperature.\n"
+            "- 4. Otherwise the normal temperature.\n\n"
+            "This does not learn anything by itself: it follows your settings and the calendar. The Experiments "
+            "tab can try other values for these settings.\n\n"
+            "Change time: the target changes gradually, in a straight line over the change time: lowering after "
+            "you leave, the start and end of a boost. Before you come home it starts the change time earlier, so "
+            "the house is warm when you arrive. The water temperature follows, so the compressor runs down and up "
+            "instead of stopping and starting.\n\n"
+            "Days on which the target was changed for more than 10 % of the day are left out of the History "
+            "curves: their daily averages mix two situations."
         ),
         "fields": [
-            {"key": "smart_enabled", "type": "bool", "default": False, "label": "Smart heating"},
-            {"key": "smart_normal_temp", "type": "number", "default": 20, "min": 14, "max": 22, "step": 0.5, "unit": "°C",
-             "label": "Normal inside temperature"},
-            {"key": "table_inside_temp", "type": "number", "default": 20, "min": 14, "max": 22, "step": 0.5, "unit": "°C",
-             "label": "Your lookup table is for inside temperature",
-             "help": "With the manual heating curve: the table is shifted for other targets, by (1 - slope of the "
-             "table) °C water per °C inside."},
-            {"key": "change_hours", "type": "number", "default": 3, "min": 0, "max": 12, "step": 0.5, "unit": "h",
+            {"key": "smart_enabled", "type": "bool", "default": False, "label": "Use a target temperature",
+             "help": "Off: always the inside temperature of the heat pump curve (Heat pump tab), no away, work or "
+             "boost."},
+            {"key": "smart_normal_temp", "requires": "smart_enabled", "type": "number", "default": 20, "min": 14, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "Normal temperature"},
+            {"key": "change_hours", "requires": "smart_enabled", "type": "number", "default": 3, "min": 0, "max": 12, "step": 0.5, "unit": "h",
              "label": "Change time",
              "help": "How long a change of the target takes: lowering after you leave, warming up before you come "
-             "home, and the start and end of a boost. 0: immediately."},
+             "home, the start and end of a boost. 0: immediately."},
+        ],
+    },
+    {
+        "id": "away_temps",
+        "tab": "Target temperature",
+        "title": "1–2. Away and work temperatures",
+        "help": "How warm the house is while nobody is home. The periods come from the calendar (card below).",
+        "fields": [
+            {"key": "work_temp", "type": "number", "default": 18, "min": 10, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "Work temperature", "help": "While everybody is at work."},
+            {"key": "away_short_temp", "type": "number", "default": 18, "min": 10, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "Away, short",
+             "help": "Away for less than the 'medium' number of days, e.g. one night."},
+            {"key": "away_mid_days", "type": "number", "default": 3, "min": 1, "max": 60, "step": 1, "unit": "days",
+             "label": "Medium: away for at least"},
+            {"key": "away_mid_temp", "type": "number", "default": 16, "min": 10, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "Away, medium"},
+            {"key": "away_long_days", "type": "number", "default": 14, "min": 2, "max": 120, "step": 1, "unit": "days",
+             "label": "Long: away for at least"},
+            {"key": "away_long_temp", "type": "number", "default": 14, "min": 8, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "Away, long"},
+            {"key": "leave_min_enabled", "type": "bool", "default": True, "label": "Keep it warm on the morning you leave"},
+            {"key": "leave_min_temp", "requires": "leave_min_enabled", "type": "number", "default": 19, "min": 14, "max": 22, "step": 0.5, "unit": "°C",
+             "label": "At least"},
+            {"key": "leave_time", "requires": "leave_min_enabled", "type": "time", "default": "09:00", "label": "Until",
+             "help": "On the first day of an away period you are still home in the morning: until this time at "
+             "least the value above, then the away temperature."},
+        ],
+    },
+    {
+        "id": "boost",
+        "tab": "Target temperature",
+        "title": "3. Boost: store heat when it is cheap",
+        "help": "Heat the house a little above normal when heat is cheap, so less is needed later.",
+        "fields": [
             {"key": "boost_temp", "type": "number", "default": 22, "min": 18, "max": 24, "step": 0.5, "unit": "°C",
-             "label": "Boost inside temperature"},
+             "label": "Boost temperature"},
             {"key": "boost_max_outside", "type": "number", "default": 20, "min": 5, "max": 35, "step": 0.5, "unit": "°C",
-             "label": "No boost from outside temperature",
-             "help": "At or above this outside temperature no boost at all (also not with the solar surplus): "
-             "the target stays at the normal inside temperature."},
-            {"key": "boost_price_enabled", "type": "bool", "default": True, "label": "Boost during the cheapest hours",
+             "label": "No boost from outside",
+             "help": "At or above this outside temperature no boost at all (also not with solar power): the "
+             "target stays at the normal temperature."},
+            {"key": "boost_price_enabled", "type": "bool", "default": True, "label": "During the cheapest hours",
              "help": "Uses the price sensor of the Boiler tab."},
             {"key": "boost_price_hours", "requires": "boost_price_enabled", "type": "number", "default": 3, "min": 0.25, "max": 12, "step": 0.25, "unit": "h",
              "label": "Cheapest hours per day"},
-            {"key": "boost_solar_enabled", "type": "bool", "default": True, "label": "Boost with solar power"},
+            {"key": "boost_solar_enabled", "type": "bool", "default": True, "label": "With solar power"},
             {"key": "boost_solar_threshold", "requires": "boost_solar_enabled", "type": "number", "default": 2500, "min": 0, "max": 20000, "step": 100,
              "unit": "W", "label": "Expected solar power next hour above"},
-            {"key": "boost_cop_enabled", "type": "bool", "default": True, "label": "Boost before the COP drops",
-             "help": "Needs the learned curves (History) and the outside temperature forecast."},
+            {"key": "boost_cop_enabled", "type": "bool", "default": True, "label": "Before it gets colder",
+             "help": "When the COP will be clearly lower in a few hours (colder forecast), heat now. Needs the "
+             "History curves and the outside temperature forecast."},
             {"key": "boost_cop_hours", "requires": "boost_cop_enabled", "type": "number", "default": 6, "min": 1, "max": 24, "step": 1, "unit": "h",
              "label": "Look ahead"},
             {"key": "boost_cop_drop", "requires": "boost_cop_enabled", "type": "number", "default": 0.4, "min": 0.1, "max": 3, "step": 0.05,
@@ -236,140 +283,117 @@ SECTIONS = [
     },
     {
         "id": "away",
-        "tab": "Smart heating",
-        "title": "Away and work",
-        "help": "Away and work periods come from a calendar: add events yourself, or let the presence question "
+        "tab": "Target temperature",
+        "title": "Calendar",
+        "help": "Away and work periods are events in a calendar: add them yourself, or let the presence question "
         "below add them.",
         "fields": [
             {"key": "away_calendar", "type": "entity", "domains": ["calendar"], "default": "",
-             "label": "Away calendar",
+             "label": "Calendar",
              "help": "Create a Local Calendar once (Settings → Devices & services → Add integration → Local "
              "Calendar), e.g. 'Home Heating', and choose it here."},
             {"key": "away_word", "type": "text", "default": "Away", "label": "Away events contain"},
             {"key": "work_word", "type": "text", "default": "Work", "label": "Work events contain"},
-            {"key": "work_temp", "type": "number", "default": 18, "min": 10, "max": 22, "step": 0.5, "unit": "°C",
-             "label": "Work temperature", "help": "While everybody is away for work."},
-            {"key": "work_leave_time", "type": "time", "default": "08:00", "label": "Work: away from",
-             "help": "For the work period added from the answers."},
-            {"key": "work_back_time", "type": "time", "default": "17:00", "label": "Work: home at"},
-            {"key": "away_short_temp", "type": "number", "default": 18, "min": 10, "max": 22, "step": 0.5, "unit": "°C",
-             "label": "Away temperature (short)",
-             "help": "Away for less than the 'medium' number of days, e.g. one night."},
-            {"key": "away_mid_days", "type": "number", "default": 3, "min": 1, "max": 60, "step": 1, "unit": "days",
-             "label": "Medium away from"},
-            {"key": "away_mid_temp", "type": "number", "default": 16, "min": 10, "max": 22, "step": 0.5, "unit": "°C",
-             "label": "Away temperature (medium)"},
-            {"key": "away_long_days", "type": "number", "default": 14, "min": 2, "max": 120, "step": 1, "unit": "days",
-             "label": "Long away from"},
-            {"key": "away_long_temp", "type": "number", "default": 14, "min": 8, "max": 22, "step": 0.5, "unit": "°C",
-             "label": "Away temperature (long)"},
-            {"key": "leave_min_enabled", "type": "bool", "default": True, "label": "Warm in the morning of the day you leave"},
-            {"key": "leave_min_temp", "requires": "leave_min_enabled", "type": "number", "default": 19, "min": 14, "max": 22, "step": 0.5, "unit": "°C",
-             "label": "Leaving day: at least"},
-            {"key": "leave_time", "requires": "leave_min_enabled", "type": "time", "default": "09:00", "label": "Leaving day: until",
-             "help": "On the first day of an away period you are still home in the morning: until this time the "
-             "temperature stays at least the value above, then the away temperature."},
+            {"key": "work_leave_time", "type": "time", "default": "08:00", "label": "Work period from",
+             "help": "For a work period added from the answers to the presence question."},
+            {"key": "work_back_time", "type": "time", "default": "17:00", "label": "Work period until"},
         ],
     },
     {
         "id": "presence",
-        "tab": "Smart heating",
+        "tab": "Target temperature",
         "title": "Presence question",
         "help": (
-            "Every evening each person gets 'Will you be at home tomorrow?' in the Home Assistant app with answer "
-            "buttons, and/or via MQTT (for Node-RED / Signal) or a notify service. Answers: yes, work (away during working hours, home in the evening), no "
-            "(1 day), or no and a number of days (e.g. 'no 3'), back via MQTT topic <base>/presence/answer "
-            "{\"person\": \"Rick\", \"answer\": \"no 3\"} or the action home_heating.presence_answer.\n\n"
-            "When everybody is away, the away period is added to the calendar; when everybody is away or at work, "
-            "a work period for tomorrow's working hours."
+            "Every evening each person gets 'Will you be at home tomorrow?' with the buttons Yes / Work / No in "
+            "the Home Assistant app. When everybody is away, the away period is added to the calendar; when "
+            "everybody is away or at work, a work period for tomorrow.\n\n"
+            "Other ways to answer: the action home_heating.presence_answer, or MQTT topic "
+            "<base>/presence/answer with {\"person\": \"Rick\", \"answer\": \"no 3\"}. Answers: yes, work, no "
+            "(1 day), or no and a number of days."
         ),
         "fields": [
             {"key": "presence_enabled", "type": "bool", "default": False, "label": "Ask every evening who is home tomorrow"},
             {"key": "presence_people", "requires": "presence_enabled", "type": "text", "default": "", "label": "People",
-             "help": "Names, comma separated. The number of names is the number of people that is asked."},
+             "help": "Names, comma separated."},
+            {"key": "presence_phones", "requires": "presence_enabled", "type": "text", "default": "",
+             "label": "Their phones (Home Assistant app)",
+             "help": "Per person the app's notify action, e.g. 'Rick: notify.mobile_app_pixel_10, Anna: "
+             "notify.mobile_app_galaxy_s23' (Developer tools → Actions, type mobile_app). After No, the buttons "
+             "2 days, 3 days and 1 week. Tapping a button needs a connection to Home Assistant (home network, "
+             "Tailscale or Home Assistant Cloud)."},
             {"key": "presence_time", "requires": "presence_enabled", "type": "time", "default": "20:00", "label": "Ask at"},
             {"key": "presence_question", "requires": "presence_enabled", "type": "text", "label": "Question",
              "default": "{person}, will you be at home tomorrow? Answer yes, work, no, or no and a number of days (no 3)."},
-            {"key": "presence_mqtt", "requires": "presence_enabled", "type": "bool", "default": True, "label": "Send the question on MQTT",
-             "help": "Topic <base>/presence/question with {person, question, date}; Node-RED sends it via Signal."},
-            {"key": "presence_phones", "requires": "presence_enabled", "type": "text", "default": "",
-             "label": "Phones (Home Assistant app)",
-             "help": "Per person the notify action of the Home Assistant app, e.g. 'Rick: notify.mobile_app_pixel_8, "
-             "Anna: notify.mobile_app_galaxy_s23' (Developer tools → Actions, type mobile_app). The question comes with the buttons Yes / Work / No; after No, "
-             "buttons for 2 days, 3 days or 1 week. Tapping a button needs a connection to Home Assistant "
-             "(home network, Tailscale or Home Assistant Cloud)."},
-            {"key": "presence_notify_service", "requires": "presence_enabled", "type": "text", "default": "", "label": "Also send the question with",
+            {"key": "presence_mqtt", "requires": "presence_enabled", "type": "bool", "default": True, "label": "Also on MQTT",
+             "help": "Topic <base>/presence/question with {person, question, date}, e.g. for Node-RED."},
+            {"key": "presence_notify_service", "requires": "presence_enabled", "type": "text", "default": "", "label": "Also with",
              "help": "A notify action without buttons, e.g. notify.signal. Empty: not used."},
         ],
     },
     {
         "id": "learning",
-        "tab": "Learning",
-        "title": "Learning mode",
+        "tab": "Experiments",
+        "title": "Experiments",
         "help": (
-            "The learning mode tries other values for one thing at a time, alternating per day, so the variants "
-            "get similar weather. Each day is logged with the settings that were used.\n\n"
+            "Experiments find better values for your settings. On different days they try a few values for one "
+            "setting (for example the change time 2, 3 and 4 hours), measure electricity cost, comfort and "
+            "compressor starts, and show which value is cheapest while the house stays warm on time. They do not "
+            "control the heating themselves: they only change one setting per day.\n\n"
             "How it works:\n"
-            "- One experiment at a time: for example the change time 2, 3 and 4 hours. Each day uses the variant "
-            "with the fewest days so far.\n"
-            "- An experiment ends when every variant has 'Days per variant' useful days, or after 'Stop an "
-            "experiment after'. Then the next checked item starts.\n"
-            "- Useful days: for the lowering level and the change time only days with a work or away period; "
-            "for boosts and the curve offset every day. Mild days (less than 3 degree days) do not count: there "
-            "is too little heating to compare.\n"
-            "- Score: electricity cost per degree day (cost divided by how far the outside temperature was below "
-            "the temperature at which heating stops), so cold and mild days can be compared.\n"
-            "- Cycling: a variant only counts as good when at least 80 % of its days were calm (at most the set "
-            "number of compressor starts, no short cycles), and every start adds 'Cost per start' to the score, "
-            "a short cycle twice.\n"
-            "- A variant only counts as good when the house was warm on time on at least 80 % of its days: back "
-            "at the normal temperature minus the comfort margin when you come home, and on average during the "
-            "normal hours. That needs the inside temperature input.\n"
-            "- The best variant must be at least 3 % cheaper than your current setting. With 'Use the best "
-            "automatically' it is then saved as your setting, and the next experiment tries values around it.\n\n"
-            "The items below only work while 'Learning mode' is on."
+            "- One setting at a time. Each day uses the value with the fewest days so far, so all values get "
+            "similar weather. Each day is logged with the settings that were used.\n"
+            "- An experiment ends when every value has 'Days per value' useful days, or after 'Stop after'. Then "
+            "the next checked setting starts.\n"
+            "- Useful days: for the away/work temperatures and the change time only days with a work or away "
+            "period; for boosts and the water offset every day. Mild days (less than 3 degree days) do not count.\n"
+            "- Score: electricity cost per degree day, plus the cost per compressor start, so cold and mild days "
+            "can be compared.\n"
+            "- A value only counts as good when the house was warm on time on 80 % of its days and calm on 80 % "
+            "of its days, and it must be at least 3 % cheaper than your current setting."
         ),
         "fields": [
-            {"key": "learn_enabled", "type": "bool", "default": False, "label": "Learning mode"},
+            {"key": "learn_enabled", "type": "bool", "default": False, "label": "Run experiments"},
             {"key": "learn_level", "type": "bool", "default": True, "requires": "learn_enabled",
-             "label": "Try other lowering levels",
-             "help": "Work and away temperatures 1 °C lower, as set, 1 °C higher, and not lowering at all."},
+             "label": "Try: away and work temperatures",
+             "help": "1 °C lower, as set, 1 °C higher, and not lowering at all."},
             {"key": "learn_change", "type": "bool", "default": True, "requires": "learn_enabled",
-             "label": "Try other change times", "help": "The change time 1 hour shorter, as set, 1 hour longer."},
+             "label": "Try: change time", "help": "1 hour shorter, as set, 1 hour longer."},
             {"key": "learn_boost", "type": "bool", "default": True, "requires": "learn_enabled",
-             "label": "Try boosts", "help": "No boosts, boosts as set, and the boost temperature 1 °C higher."},
+             "label": "Try: boost", "help": "No boost, boost as set, and the boost temperature 1 °C higher."},
             {"key": "learn_curve", "type": "bool", "default": True, "requires": "learn_enabled",
-             "label": "Try a water temperature offset",
-             "help": "The water temperature 1 °C lower, as set, 1 °C higher (Heat pump tab: Water temperature offset)."},
+             "label": "Try: water temperature offset",
+             "help": "1 °C lower, as set, 1 °C higher (Heat pump tab: Water temperature offset)."},
+            {"key": "learn_auto_apply", "type": "bool", "default": False, "requires": "learn_enabled",
+             "label": "Use the best value automatically",
+             "help": "Off: the results show the best value, with a button to use it."},
+        ],
+    },
+    {
+        "id": "learning_judge",
+        "tab": "Experiments",
+        "title": "How a value is judged",
+        "fields": [
             {"key": "learn_days", "type": "number", "default": 4, "min": 2, "max": 30, "step": 1, "unit": "days",
-             "requires": "learn_enabled", "label": "Days per variant"},
+             "requires": "learn_enabled", "label": "Days per value"},
             {"key": "learn_max_days", "type": "number", "default": 42, "min": 7, "max": 180, "step": 1, "unit": "days",
-             "requires": "learn_enabled", "label": "Stop an experiment after",
-             "help": "Also when not every variant has enough useful days (for example no work days)."},
+             "requires": "learn_enabled", "label": "Stop after",
+             "help": "Also when not every value has enough useful days (for example no work days)."},
             {"key": "learn_comfort_margin", "type": "number", "default": 0.3, "min": 0, "max": 2, "step": 0.1,
-             "unit": "°C", "requires": "learn_enabled", "label": "Comfort margin",
-             "help": "Warm on time: at least the target minus this."},
-            {"key": "short_cycle_minutes", "type": "number", "default": 30, "min": 5, "max": 120, "step": 5,
-             "unit": "min", "label": "A short cycle is a run shorter than",
-             "help": "Also for the watchdog and the Status page, with or without the learning mode."},
-            {"key": "short_cycle_alert", "type": "number", "default": 3, "min": 0, "max": 50, "step": 1,
-             "label": "Warn from short cycles per day", "help": "Watchdog warning. 0: no warning."},
+             "unit": "°C", "requires": "learn_enabled", "label": "Warm on time: at most below the target",
+             "help": "When you come home and during normal hours. Needs the inside temperature input."},
             {"key": "learn_max_starts", "type": "number", "default": 6, "min": 1, "max": 50, "step": 1,
              "requires": "learn_enabled", "label": "Calm day: at most starts",
-             "help": "A day counts as calm with at most this many compressor starts and no short cycles. A variant "
-             "must be calm on 80 % of its days."},
+             "help": "A day counts as calm with at most this many compressor starts and no short cycles "
+             "(Heat pump tab)."},
             {"key": "learn_start_cost", "type": "number", "default": 0.10, "min": 0, "max": 5, "step": 0.01,
              "unit": "€", "requires": "learn_enabled", "label": "Cost per start",
              "help": "Added to the cost of a day for every compressor start (wear, the inefficient start-up), "
-             "twice for a short cycle. 0: only the hard limit."},
-            {"key": "learn_auto_apply", "type": "bool", "default": False, "requires": "learn_enabled",
-             "label": "Use the best automatically",
-             "help": "Off: the results show the best variant, with a button to use it."},
+             "twice for a short cycle. 0: only the calm-day limit."},
         ],
     },
     {
         "id": "data",
-        "tab": "Learning",
+        "tab": "Experiments",
         "title": "Data: download and upload",
         "help": "The day log (one line per day: energy, cost, temperatures, compressor starts and the settings "
         "used) can be downloaded with the buttons above, and uploaded daily to a private GitHub repository.\n\n"
@@ -487,7 +511,7 @@ SECTIONS = [
             "- Boiler: the element heats the boiler up to the set temperature (needs the Boiler tab on).\n"
             "- Battery: wait until the home battery is charged to the set state of charge; until then it takes the "
             "surplus itself.\n"
-            "- Heat pump: boost to the boost inside temperature (needs Smart heating on).\n"
+            "- Heat pump: boost to the boost inside temperature (needs a target temperature, Target temperature tab).\n"
             "- Limit the inverter so that only a small export remains. A little export is cheaper than importing "
             "at the full price when the house uses more than expected.\n\n"
             "The limit only changes once per cycle: every change is written to the inverter, and fewer writes "
@@ -525,7 +549,7 @@ SECTIONS = [
             {"key": "solar_battery_soc", "type": "number", "default": 95, "min": 0, "max": 100, "step": 1, "unit": "%",
              "requires": "solar_battery", "label": "Battery charged above"},
             {"key": "solar_boost", "type": "bool", "default": True, "label": "Then boost the heat pump",
-             "help": "To the boost inside temperature (Smart heating tab), while the panels are limited."},
+             "help": "To the boost inside temperature (Target temperature tab), while the panels are limited."},
         ],
     },
     {
@@ -607,7 +631,7 @@ SECTIONS = [
     },
 ]
 
-TABS = ["Heat pump", "Smart heating", "Learning", "History", "Boiler", "Solar", "Ventilation", "Inputs", "System"]
+TABS = ["Heat pump", "Target temperature", "Experiments", "History", "Boiler", "Solar", "Ventilation", "Inputs", "System"]
 assert {section["tab"] for section in SECTIONS} == set(TABS)
 
 FIELDS = {f["key"]: f for section in SECTIONS for f in section["fields"]}

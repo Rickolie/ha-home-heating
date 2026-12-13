@@ -131,7 +131,7 @@ class HomeHeatingPanel extends HTMLElement {
 
   _openTab(id) {
     this._tab = id;
-    if (id === "Learning") this._loadLog();
+    if (id === "Experiments") this._loadLog();
     this._render();
   }
 
@@ -141,7 +141,7 @@ class HomeHeatingPanel extends HTMLElement {
     } catch (err) {
       this._log = { error: err.message || String(err) };
     }
-    if (this._tab === "Learning") this._renderContent();
+    if (this._tab === "Experiments") this._renderContent();
   }
 
   _renderMessage() {
@@ -173,9 +173,15 @@ class HomeHeatingPanel extends HTMLElement {
     }
     const cards = [];
     if (this._tab === "History") cards.push(this._historyView());
-    if (this._tab === "Learning") cards.push(...this._learningView());
     if (this._tab === "Solar") cards.push(this._solarCard(true));
-    cards.push(...this._sections.filter((s) => (s.tab || s.title) === this._tab).map((s) => this._sectionView(s)));
+    const sections = this._sections.filter((s) => (s.tab || s.title) === this._tab).map((s) => this._sectionView(s));
+    if (this._tab === "Experiments") {
+      // results, then the experiment settings, then the long day log and its upload
+      const [results, days] = this._learningView();
+      cards.push(results, ...sections.slice(0, -1), days, sections[sections.length - 1]);
+    } else {
+      cards.push(...sections);
+    }
     content.append(el("div", { class: "stack" }, cards));
   }
 
@@ -243,7 +249,7 @@ class HomeHeatingPanel extends HTMLElement {
       row("Days used", `${fmt(hist.days_used)} (${fmt(hist.first_day)} – ${fmt(hist.last_day)})`),
       row("Water curve", (hist.model ? `${hist.model.degree.water === 3 ? "third degree" : "straight line"}, see the History tab` : water.slope !== undefined ? `${water.slope} × outside + ${water.intercept}` : "–")),
       row("Average COP", fmt((hist.averages || {}).cop_avg)),
-      hist.days_mixed ? el("div", { class: "muted" }, `${hist.days_mixed} day(s) left out: smart heating lowered or raised the temperature for part of the day`) : null,
+      hist.days_mixed ? el("div", { class: "muted" }, `${hist.days_mixed} day(s) left out: the target temperature was lowered or raised for part of the day`) : null,
       d.history_error ? el("div", { class: "note" }, d.history_error) : null);
 
     const actions = card("Recent actions",
@@ -260,8 +266,8 @@ class HomeHeatingPanel extends HTMLElement {
     const res = sm.result || {};
     const pr = d.presence || {};
     const day = (iso) => (iso || "").slice(0, 16).replace("T", " ");
-    const smart = (sm.enabled || (pr.people || []).length) ? card("Smart heating",
-      sm.enabled ? row("Target inside", `${fmt(res.target, "°C")} (${fmt(res.strategy)})`) : row("Smart heating", "off"),
+    const smart = (sm.enabled || (pr.people || []).length) ? card("Target temperature",
+      sm.enabled ? row("Target inside", `${fmt(res.target, "°C")} (${fmt(res.strategy)})`) : row("Target temperature", "off"),
       sm.enabled ? el("div", { class: "muted" }, fmt(res.reason)) : null,
       sm.enabled && sm.used_target !== null && sm.used_target !== res.target
         ? row("Used now", `${fmt(sm.used_target, "°C")}, ${sm.used_target < res.target ? "rising" : "lowering"} gradually`) : null,
@@ -278,10 +284,10 @@ class HomeHeatingPanel extends HTMLElement {
       pr.error ? el("div", { class: "note" }, pr.error) : null) : null;
 
     const ln = d.learning || {};
-    const learning = ln.enabled ? card("Learning mode",
+    const learning = ln.enabled ? card("Experiments",
       row("Today", ln.today ? `${this._title(ln.today.param)}: ${ln.today.label}${ln.today.stopped ? " (stopped)" : ""}` : "–"),
       row("Experiment", ln.running ? `${ln.running.title}, since ${ln.running.run}` : "–"),
-      el("div", { class: "muted" }, "Results on the Learning tab.")) : null;
+      el("div", { class: "muted" }, "Results on the Experiments tab.")) : null;
 
     return el("div", { class: "grid" }, watchdog, heat, smart, this._solarCard(), learning, boiler, inputs, history, actions,
       el("div", { class: "muted footer" }, `Home Heating ${fmt(d.version)} · updated ${fmt((d.updated || "").slice(11, 19))}`));
@@ -295,9 +301,11 @@ class HomeHeatingPanel extends HTMLElement {
   // ------------------------------------------------------------------------------------------ settings
 
   _sectionView(section) {
-    // a short help text is shown, a long one can be opened
-    const help = !section.help ? null : section.help.length < 300 ? this._helpText(section.help)
-      : el("details", { class: "how" }, el("summary", {}, "How it works"), this._helpText(section.help));
+    // a short help text is shown; of a long one the first paragraph, the rest can be opened
+    const [first, ...rest] = (section.help || "").split("\n\n");
+    const help = !section.help ? null : section.help.length < 300 || !rest.length ? this._helpText(section.help)
+      : [this._helpText(first),
+        el("details", { class: "how" }, el("summary", {}, "How it works"), this._helpText(rest.join("\n\n")))];
     return el("div", { class: "card wide" },
       el("h2", {}, section.title),
       help,
@@ -449,9 +457,9 @@ class HomeHeatingPanel extends HTMLElement {
     const variants = live
       ? (result.variants_planned || []).map((label) => result.variants.find((v) => v.label === label) || { label, days: 0, useful_days: 0 })
       : result.variants;
-    return el("div", {},
+    return el("div", { class: "scroll" },
       el("table", { class: "results" },
-        el("tr", {}, el("th", {}, "Variant"), el("th", { class: "value" }, "Days (useful)"), el("th", { class: "value" }, "€ per degree day"),
+        el("tr", {}, el("th", {}, "Value"), el("th", { class: "value" }, "Days (useful)"), el("th", { class: "value" }, "€ per degree day"),
           el("th", { class: "value" }, "kWh per degree day"), el("th", { class: "value" }, "Warm on time"), el("th", { class: "value" }, "Starts per day"),
           el("th", { class: "value" }, "Calm"), el("th", { class: "value" }, "Score per degree day"), el("th", {})),
         variants.map((v) => el("tr", { class: v.label === best ? "best" : "" },
@@ -479,16 +487,16 @@ class HomeHeatingPanel extends HTMLElement {
     const ln = (this._status || {}).learning || {};
     const log = this._log || {};
     const stamp = new Date().toISOString().slice(0, 10);
-    const status = el("div", { class: "card wide" }, el("h2", {}, "Experiments"),
-      !ln.enabled ? el("p", { class: "muted" }, "The learning mode is off (settings below). Days are logged anyway.") : null,
-      ln.enabled && !(ln.items || []).length ? el("p", { class: "note" }, "Nothing to try: check at least one item below (boosts need at least one boost on).") : null,
+    const status = el("div", { class: "card wide" }, el("h2", {}, "Results"),
+      !ln.enabled ? el("p", { class: "muted" }, "Experiments are off (settings below). Days are logged anyway.") : null,
+      ln.enabled && !(ln.items || []).length ? el("p", { class: "note" }, "Nothing to try: check at least one 'Try' below (boost needs at least one boost on).") : null,
       ln.today ? el("p", {}, el("b", {}, "Today: "), `${this._title(ln.today.param)} ${ln.today.label}`,
         ln.today.stopped ? " (stopped, this day does not count)" : !ln.today.whole_day ? " (started during the day, this day does not count)" : "") : null,
       ln.running ? el("div", {}, el("h3", {}, `Running: ${ln.running.title}, since ${ln.running.run}`), this._resultTable(ln.running, true)) : null,
       Object.values(ln.results || {}).map((r) => el("div", {}, el("h3", {}, `${r.title}: finished ${r.finished || ""}`), this._resultTable(r, false))),
       el("p", { class: "muted legend-note" }, `Degree days: below ${fmt(ln.limit, "°C")} outside (the heating limit from the History). `
-        + "Calm: days with few compressor starts and no short cycles. Score: electricity plus the cost per start, per degree day; the best variant has the lowest score. "
-        + "Useful days: a whole day with the variant, enough heating, and for the level and change time a work or away period."));
+        + "Calm: days with few compressor starts and no short cycles. Score: electricity plus the cost per start, per degree day; the best value has the lowest score. "
+        + "Useful days: a whole day with the value, enough heating, and for the away/work temperatures and change time a work or away period."));
 
     const rows = (log.days || []).slice(-60).reverse();
     const days = el("div", { class: "card wide" }, el("h2", {}, "Day log"),
@@ -500,7 +508,7 @@ class HomeHeatingPanel extends HTMLElement {
       ln.upload && ln.upload.time ? el("p", { class: ln.upload.ok ? "muted" : "warn" }, `${ln.upload.time.slice(0, 16).replace("T", " ")}: ${ln.upload.message}`) : null,
       log.error ? el("p", { class: "warn" }, log.error) : null,
       rows.length ? el("div", { class: "scroll" }, el("table", { class: "days" },
-        el("tr", {}, ["Date", "Outside", "Inside", "Water calc", "Water HP", "kWh", "Cost", "Starts", "Lowered h", "Boost h", "Change h", "Export kWh", "Export €", "Limited h", "Variant", "Useful", "Warm"]
+        el("tr", {}, ["Date", "Outside", "Inside", "Water calc", "Water HP", "kWh", "Cost", "Starts", "Lowered h", "Boost h", "Change h", "Export kWh", "Export €", "Limited h", "Experiment", "Useful", "Warm"]
           .map((h, i) => el("th", { class: i ? "value" : "" }, h))),
         rows.map((r) => el("tr", {},
           el("td", {}, r.date),
@@ -775,7 +783,7 @@ const STYLE = `
   details.how summary { cursor: pointer; color: var(--primary-color); margin-bottom: 6px; }
   tr.best td { font-weight: 500; }
   .scroll { overflow-x: auto; }
-  table.days td, table.days th { white-space: nowrap; }
+  table.days td, table.days th, table.results th, table.results td:first-child, table.results button { white-space: nowrap; }
   .section-help { color: var(--secondary-text-color); font-size: 14px; line-height: 1.45; margin-bottom: 8px; }
   .section-help p { margin: 0 0 6px; }
   .section-help ul { margin: 0 0 10px; padding-left: 20px; }
