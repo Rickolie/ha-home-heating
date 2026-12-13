@@ -1187,6 +1187,10 @@ class Controller:
         service = presence_logic.phones(self.s["presence_phones"]).get(name)
         if not service:
             return
+        domain, _, short = service.partition(".")
+        if not self.hass.services.has_service(domain, short) and self.hass.services.has_service(
+                "notify", f"mobile_app_{short}"):
+            service = f"notify.mobile_app_{short}"  # "pixel_10" is the app's notify.mobile_app_pixel_10
         data = {"tag": presence_logic.notification_tag(name)}
         if buttons:
             data["actions"] = buttons

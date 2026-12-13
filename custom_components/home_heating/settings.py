@@ -295,7 +295,7 @@ SECTIONS = [
             {"key": "presence_phones", "requires": "presence_enabled", "type": "text", "default": "",
              "label": "Phones (Home Assistant app)",
              "help": "Per person the notify action of the Home Assistant app, e.g. 'Rick: notify.mobile_app_pixel_8, "
-             "Anna: notify.mobile_app_galaxy_s23'. The question comes with the buttons Yes / Work / No; after No, "
+             "Anna: notify.mobile_app_galaxy_s23' (Developer tools → Actions, type mobile_app). The question comes with the buttons Yes / Work / No; after No, "
              "buttons for 2 days, 3 days or 1 week. Tapping a button needs a connection to Home Assistant "
              "(home network, Tailscale or Home Assistant Cloud)."},
             {"key": "presence_notify_service", "requires": "presence_enabled", "type": "text", "default": "", "label": "Also send the question with",

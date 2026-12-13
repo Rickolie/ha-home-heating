@@ -149,7 +149,7 @@ async def test_presence_buttons_in_the_home_assistant_app(hass: HomeAssistant) -
     sent = []
     hass.services.async_register("notify", "mobile_app_pixel", lambda call: sent.append(dict(call.data)))
     entry = await setup(hass, {OUTSIDE: "5"}, stub_devices=False, smart_enabled=True, away_calendar=CALENDAR,
-                        presence_enabled=True, presence_people="Rick", presence_phones="Rick: mobile_app_pixel")
+                        presence_enabled=True, presence_people="Rick", presence_phones="Rick: pixel")  # short for notify.mobile_app_pixel
     c = entry.runtime_data
     await c.async_ask_presence()
     await hass.async_block_till_done()
