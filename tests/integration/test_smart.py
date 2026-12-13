@@ -189,3 +189,22 @@ async def test_presence_phone_that_does_not_exist(hass: HomeAssistant) -> None:
                         presence_phones="Rick: notify.mobile_app_gone")
     await entry.runtime_data.async_ask_presence()
     assert "notify.mobile_app_gone failed: this notify action does not exist" in entry.runtime_data.presence["error"]
+
+
+async def test_presence_phone_name_and_old_warning(hass: HomeAssistant) -> None:
+    sent = []
+    hass.services.async_register("notify", "mobile_app_pixel_10", lambda call: sent.append(dict(call.data)))
+    entry = await setup(hass, {OUTSIDE: "5"}, stub_devices=False, presence_enabled=True, presence_people="Rick",
+                        presence_phones="Rick: notify.pixel_10")
+    c = entry.runtime_data
+    c.presence["error"] = "notify.pixel_10 failed: this notify action does not exist"  # from an older version
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "presence_phones": "rick: mobile_app_pixel_10"})
+    await hass.async_block_till_done()
+    assert c.status()["watchdog"]["checks"]["presence"]["state"] == "ok"  # new settings: the old error is gone
+    await c.async_ask_presence()
+    await hass.async_block_till_done()
+    assert sent and sent[-1]["data"]["actions"][0]["title"] == "Yes"  # 'rick' matches 'Rick'
+
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "presence_phones": "Bob: mobile_app_pixel_10"})
+    await hass.async_block_till_done()
+    assert "Bob not in People" in c.status()["watchdog"]["checks"]["presence"]["message"]

@@ -194,6 +194,7 @@ class Controller:
         self.s = settings_mod.merged(self.entry.options)
         self._schedule()
         self.smart_plan = None  # the cheapest hours may have changed
+        self.presence["error"] = None  # perhaps solved by the new settings; the next question tells
         await self.async_refresh_calendar()
         await self._async_subscribe_answers()
         await self.async_tick()
@@ -1048,6 +1049,9 @@ class Controller:
                 checks["presence"] = ("warning", "Presence question on, but no people set")
             elif self.presence.get("error"):
                 checks["presence"] = ("warning", self.presence["error"])
+            elif unknown := [n for n in presence_logic.phones(s["presence_phones"])
+                             if n.lower() not in {p.lower() for p in presence_logic.people(s["presence_people"])}]:
+                checks["presence"] = ("warning", f"Phones: {', '.join(unknown)} not in People, gets no question")
             else:
                 checks["presence"] = ("ok", "")
         return checks
@@ -1184,7 +1188,8 @@ class Controller:
 
     async def _async_phone(self, name: str, message: str, buttons: list[dict]) -> None:
         """A notification in the person's Home Assistant app. The same tag: a new one replaces the previous."""
-        service = presence_logic.phones(self.s["presence_phones"]).get(name)
+        phones = {n.lower(): v for n, v in presence_logic.phones(self.s["presence_phones"]).items()}
+        service = phones.get(name.lower())
         if not service:
             return
         domain, _, short = service.partition(".")
