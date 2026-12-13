@@ -40,7 +40,7 @@ It replaces a set of Node-RED flows (heat pump history, feedforward and boiler) 
 
 **Redundant inputs**: every input is a list of entities. The first is the master; when it is unavailable (or stale) the next one takes over. The watchdog warns when a backup is in use or deviates from the master.
 
-**Watchdogs**: sensors unavailable or deviating, devices unavailable, a device that does not follow a command within a set time, the boiler element on without the boiler getting warmer, no recent forecast, history or price problems, and errors in the calculation itself. Each problem is sent once when it starts, again every set number of hours while it lasts, and once when it is solved.
+**Watchdogs**: sensors unavailable or deviating, devices unavailable, a device that does not follow a command within a set time, the boiler element on without the boiler getting warmer, no recent forecast, history or price problems, errors in the calculation itself, and nothing being written ("Write to devices" off, "Control the heat pump" off, or no water temperature entity). Each problem is sent once when it starts, again every set number of hours while it lasts, and once when it is solved.
 
 ## Installation
 

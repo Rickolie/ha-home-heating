@@ -126,3 +126,10 @@ async def test_short_cycles_are_detected(hass: HomeAssistant) -> None:
     assert (cycling["starts"], cycling["short_cycles"]) == (4, 3)
     check = c.status()["watchdog"]["checks"]["cycling"]
     assert check["state"] == "warning" and "3 runs shorter than 30 min" in check["message"]
+
+
+async def test_watchdog_warns_when_nothing_is_written(hass: HomeAssistant) -> None:
+    entry = await setup(hass, {OUTSIDE: "5"}, stub_devices=False, hp_enabled=False, outputs_enabled=False)
+    checks = entry.runtime_data.status()["watchdog"]["checks"]
+    assert checks["outputs"]["state"] == "warning" and "nothing is written" in checks["outputs"]["message"]
+    assert checks["hp_output"]["state"] == "warning" and "'Control the heat pump' is off" in checks["hp_output"]["message"]

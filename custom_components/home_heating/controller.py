@@ -913,12 +913,15 @@ class Controller:
             devices += [s["vent_entity"]]
         if "boiler" in parts:
             devices += [s["element_switch"], s["valve_entity"]] + ([s["instant_switch"]] if s["use_instant"] else [])
-        if "hp" in parts:
-            if not s["out_water_temp_entity"]:
-                checks["hp_output"] = ("warning", "Control the heat pump is on, but 'Write water temperature to' is "
-                                       "empty: the water temperature is only calculated")
-            else:
-                checks["hp_output"] = ("ok", "")
+        checks["outputs"] = ("ok", "") if s["outputs_enabled"] else (
+            "warning", "'Write to devices' is off: nothing is written, everything is only calculated")
+        checks["hp_output"] = ("ok", "")
+        if "hp" not in parts:
+            checks["hp_output"] = ("warning", "'Control the heat pump' is off: the water temperature is only "
+                                   "calculated, not written")
+        elif not s["out_water_temp_entity"]:
+            checks["hp_output"] = ("warning", "Control the heat pump is on, but 'Write water temperature to' is "
+                                   "empty: the water temperature is only calculated")
         today = self.day_log.get(dt_util.now().date().isoformat(), {})
         if s["short_cycle_alert"] and today.get("short_cycles", 0) >= s["short_cycle_alert"]:
             checks["cycling"] = ("warning", f"Heat pump short cycling: {today['short_cycles']} runs shorter than "
