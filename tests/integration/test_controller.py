@@ -62,6 +62,7 @@ async def setup(hass: HomeAssistant, states: dict, stub_devices: bool = True, **
         await hass.async_block_till_done(wait_background_tasks=True)
     if stub_devices:
         register_device_services(hass)
+    entry.runtime_data.commands.clear()  # the tests start sending from here, as if nothing was sent at start-up
     return entry
 
 
@@ -307,3 +308,19 @@ async def test_water_temperature_rounded_to_the_thermostat_step(hass: HomeAssist
                         simple_outside_temp=30)
     order = await tick(hass, entry)
     assert 'climate.set_temperature climate.manual {"temperature": 32.0}' in order
+
+
+async def test_command_not_repeated_while_waiting_for_the_device(hass: HomeAssistant, calls) -> None:
+    """A thermostat that is off has no set temperature: write once, wait, then say why it does not follow."""
+    states = {"sensor.sparrow_p60_heat_pump_outside_temperature": "5", "climate.manual": ("off", {"min_temp": 10})}
+    entry = await setup(hass, states, outputs_enabled=True, hp_enabled=True, out_water_temp_entity="climate.manual",
+                        simple_outside_temp=30)
+    assert any("climate.manual" in c for c in await tick(hass, entry))
+    for minutes in (1, 2, 6):
+        later = dt_util.utcnow() + timedelta(minutes=minutes)
+        with patch("homeassistant.util.dt.utcnow", return_value=later), \
+             patch("homeassistant.util.dt.now", return_value=dt_util.as_local(later)):
+            order = await tick(hass, entry)
+        assert any("climate.manual" in c for c in order) == (minutes == 6)  # again only after 5 min
+    message = entry.runtime_data.status()["watchdog"]["checks"]["command_climate.manual"]["message"]
+    assert "did not follow within 5 min, it is off and has no set temperature" in message

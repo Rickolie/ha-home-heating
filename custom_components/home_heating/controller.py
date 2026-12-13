@@ -822,6 +822,7 @@ class Controller:
         dry_run = not self.s["outputs_enabled"]
         if not dry_run:
             self.dry_run_last.clear()
+            actions = [a for a in actions if not self._sent_recently(a, ts)]
         else:
             wanted = {a.entity_id for a in actions}
             for entity_id in [e for e in self.dry_run_last if e not in wanted]:
@@ -846,7 +847,7 @@ class Controller:
                     self.command_failures.pop(a.entity_id, None)
                     previous = self.commands.get(a.entity_id)
                     since = previous["at"] if previous and previous["want"] == a.want else ts  # repeated: keep the first time
-                    self.commands[a.entity_id] = {"want": a.want, "at": since, "description": a.description}
+                    self.commands[a.entity_id] = {"want": a.want, "at": since, "sent": ts, "description": a.description}
                 except Exception as err:  # noqa: BLE001 - reported by the watchdog
                     _LOGGER.warning("%s failed: %s", a.description, err)
                     self.command_failures[a.entity_id] = f"{a.description} failed: {err}"
@@ -854,6 +855,25 @@ class Controller:
     async def _pause(self) -> None:
         """One second between switching off and switching on."""
         await asyncio.sleep(1)
+
+    def _sent_recently(self, a: Action, ts: float) -> bool:
+        """The same command was sent less than 'must follow within' ago and the device has not taken it yet:
+        wait for it instead of sending it again every minute."""
+        pending = self.commands.get(a.entity_id)
+        return bool(pending and pending["want"] == a.want
+                    and ts - pending.get("sent", pending["at"]) < self.s["output_verify_minutes"] * 60)
+
+    def _shows(self, entity_id: str) -> str:
+        """What the device shows now, for the watchdog message."""
+        st = self.hass.states.get(entity_id)
+        if st is None:
+            return "it does not exist"
+        if _domain(entity_id) in ("climate", "water_heater"):
+            temp = st.attributes.get("temperature")
+            if temp is None:
+                return f"it is {st.state} and has no set temperature"
+            return f"it is {st.state} and shows {temp}"
+        return f"it shows {st.state}"
 
     def _follows(self, entity_id: str, want: tuple[str, Any]) -> bool:
         st = self.hass.states.get(entity_id)
@@ -963,7 +983,8 @@ class Controller:
                 del self.commands[entity_id]
             elif ts - command["at"] > verify:
                 checks[f"command_{entity_id}"] = ("error", f"{command['description']}: the device did not follow "
-                                                  f"within {s['output_verify_minutes']} min")
+                                                  f"within {s['output_verify_minutes']} min, "
+                                                  f"{self._shows(entity_id)}")
         for entity_id, message in self.command_failures.items():
             checks[f"command_{entity_id}"] = ("error", message)
         for entity_id in self.commands:
