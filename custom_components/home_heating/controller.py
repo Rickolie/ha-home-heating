@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import logging
 import re
 from collections import deque
@@ -72,6 +73,13 @@ class Action:
     description: str
     want: tuple[str, Any]  # ("state", "on") or ("value", 35.0): what the device must show afterwards
     first: bool = False  # switched off: before the others
+
+
+def _round_to_step(value: float, step: float | None) -> float:
+    """The value the device can take: rounded to its step (e.g. 0.5 °C), so it can follow the command exactly."""
+    if not step or step <= 0:
+        return value
+    return round(math.floor(value / step + 0.5) * step, 3)
 
 
 def _domain(entity_id: str) -> str:
@@ -738,11 +746,14 @@ class Controller:
         if domain in ("climate", "water_heater"):
             current = _float(st.attributes.get("temperature"))
             low, high = _float(st.attributes.get("min_temp")), _float(st.attributes.get("max_temp"))
+            step = _float(st.attributes.get("target_temp_step"))
             service, key = "set_temperature", "temperature"
         else:
             current = _float(st.state)
             low, high = _float(st.attributes.get("min")), _float(st.attributes.get("max"))
+            step = _float(st.attributes.get("step"))
             service, key = "set_value", "value"
+        value = _round_to_step(value, step)
         if low is not None:
             value = max(value, low)
         if high is not None:

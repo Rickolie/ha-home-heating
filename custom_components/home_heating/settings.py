@@ -590,7 +590,7 @@ SECTIONS = [
             {"key": "mqtt_base_topic", "type": "text", "default": "home_heating", "label": "MQTT base topic"},
             {"key": "alert_repeat_hours", "type": "number", "default": 24, "min": 0, "max": 168, "step": 1, "unit": "h",
              "label": "Repeat an alert every", "help": "While the problem stays. 0: only when it changes."},
-            {"key": "output_verify_minutes", "type": "number", "default": 2, "min": 1, "max": 30, "step": 1, "unit": "min",
+            {"key": "output_verify_minutes", "type": "number", "default": 5, "min": 1, "max": 30, "step": 1, "unit": "min",
              "label": "A device must follow a command within"},
             {"key": "boiler_heating_check_minutes", "type": "number", "default": 120, "min": 0, "max": 600, "step": 10,
              "unit": "min", "label": "Element on without temperature rise for",

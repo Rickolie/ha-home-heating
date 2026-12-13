@@ -133,7 +133,7 @@ async def test_device_not_following_alerts_on_mqtt(hass: HomeAssistant, calls, m
     entry = await setup(hass, BOILER_STATES, outputs_enabled=True, boiler_enabled=True, use_instant=True)
     await tick(hass, entry)  # commands sent; the mocked switches keep their state
     before = len(mqtt_mock.async_publish.call_args_list)
-    later = dt_util.utcnow() + timedelta(minutes=3)
+    later = dt_util.utcnow() + timedelta(minutes=6)  # past the 5 min to follow
     with patch("homeassistant.util.dt.utcnow", return_value=later), \
          patch("homeassistant.util.dt.now", return_value=dt_util.as_local(later)):
         await tick(hass, entry)
@@ -297,3 +297,13 @@ async def test_weather_sensor_saved_as_text_and_status_shows_its_name(hass: Home
     status = (await client.receive_json())["result"]
     assert status["weather_sensors"] == {MET: MET_SENSOR}
     assert hass.states.get(MET_SENSOR).state == "4.0"
+
+
+async def test_water_temperature_rounded_to_the_thermostat_step(hass: HomeAssistant, calls) -> None:
+    """A climate entity that takes 2 °C steps gets 32, not 32.5, so it can follow the command."""
+    states = {"sensor.sparrow_p60_heat_pump_outside_temperature": "5",
+              "climate.manual": ("heat", {"temperature": 28, "target_temp_step": 2, "min_temp": 10, "max_temp": 60})}
+    entry = await setup(hass, states, outputs_enabled=True, hp_enabled=True, out_water_temp_entity="climate.manual",
+                        simple_outside_temp=30)
+    order = await tick(hass, entry)
+    assert 'climate.set_temperature climate.manual {"temperature": 32.0}' in order
