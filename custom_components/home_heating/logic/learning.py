@@ -29,7 +29,8 @@ LEVEL_KEYS = ["work_temp", "away_short_temp", "away_mid_temp", "away_long_temp"]
 BOOST_KEYS = ["boost_price_enabled", "boost_solar_enabled", "boost_cop_enabled"]
 # the settings stored with every day
 SNAPSHOT = ["smart_enabled", "smart_normal_temp", "change_hours", *LEVEL_KEYS, "boost_temp", *BOOST_KEYS,
-            "curve_offset", "curve_source", "history_inside_setpoint", "simple_enabled", "outside_source"]
+            "curve_offset", "curve_source", "history_inside_setpoint", "simple_enabled", "outside_source",
+            "outputs_enabled", "hp_enabled", "writes_water_temp"]
 
 MIN_DEGREE_DAYS = 3.0
 MIN_COVERAGE_S = 20 * 3600  # a day counts when it was logged for at least 20 hours
@@ -97,7 +98,9 @@ def day_values(d: dict, limit: float = DEFAULT_LIMIT) -> dict:
     """The day log record as values. The record holds sums over the runs of that day:
     total_s, normal_s / lowered_s / boost_s (seconds per kind of target), kwh, cost (€),
     outside_sum / outside_s, inside_sum / inside_s, inside_normal_sum / inside_normal_s (inside while
-    the target was normal), starts (compressor starts), returns (inside temperature when a work or away
+    the target was normal), water_calc_sum / water_calc_s (the water temperature Home Heating calculates,
+    while heating), water_hp_sum / water_hp_s (the heat pump's water target, while running), priced_s
+    (seconds with a price from the price sensor), starts (compressor starts), returns (inside temperature when a work or away
     period ended), settings (snapshot), experiment ({"param", "run", "label", "set"})."""
     outside = _avg(d, "outside")
     return {
@@ -117,6 +120,9 @@ def day_values(d: dict, limit: float = DEFAULT_LIMIT) -> dict:
         "export_kwh": round(d.get("export_kwh") or 0.0, 3),
         "export_cost": round(d.get("export_cost") or 0.0, 3),
         "solar_limited_h": round((d.get("solar_limited_s") or 0) / 3600, 2),
+        "water_calc_avg": _avg(d, "water_calc"),
+        "water_hp_avg": _avg(d, "water_hp"),
+        "priced_share": round((d.get("priced_s") or 0) / d["total_s"], 2) if d.get("total_s") else None,
     }
 
 
@@ -271,7 +277,8 @@ def _counts(param: str, done: list[dict], s: dict, limit: float) -> dict[str, in
 # ------------------------------------------------------------------------------------- export
 
 COLUMNS = ["date", "hours", "outside_avg", "degree_days", "inside_avg", "inside_normal_avg", "inside_at_return",
-           "kwh", "cost", "starts", "normal_h", "lowered_h", "boost_h", "export_kwh", "export_cost", "solar_limited_h"]
+           "kwh", "cost", "starts", "normal_h", "lowered_h", "boost_h", "export_kwh", "export_cost", "solar_limited_h",
+           "water_calc_avg", "water_hp_avg", "priced_share"]
 
 
 def to_csv(days: list[dict], s: dict, limit: float = DEFAULT_LIMIT) -> str:

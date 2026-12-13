@@ -202,6 +202,7 @@ class HomeHeatingPanel extends HTMLElement {
     const heat = card("Heat pump",
       row("Mode", `${fmt(ff.mode)} (${fmt(ff.demand)})`),
       row("Water temperature", fmt(ff.water_temp, "°C")),
+      row("Written to", d.water_written_to || "not written (only calculated)"),
       row("Heating curve", fmt(ff.curve_source)),
       row("Outside used", `${fmt(ff.outside_temp_used, "°C")} (${fmt(ff.outside_source)})`),
       ff.details && ff.details.offset ? row("Water temperature offset", fmt(ff.details.offset, "°C")) : null,
@@ -218,6 +219,7 @@ class HomeHeatingPanel extends HTMLElement {
       row("Doorstroomboiler", `${b.instant ? "on" : "off"} (${fmt(b.instant_reason)})`),
       row("Valve", `${fmt(b.valve_setpoint, "°C")} (${fmt(b.valve_reason)})`),
       row("Legionella run", b.legionella ? "active" : "–"),
+      row("Price now", d.price_now ? `€ ${d.price_now.price.toFixed(3)} (${d.price_now.from_sensor ? "price sensor" : "fixed price: the price sensor gave no price"})` : "–"),
       row("Price plan", plan ? `${plan.reason}` : "–"),
       plan && plan.slots && plan.slots.length
         ? el("div", { class: "muted" }, plan.slots.map((s) => `${s[0].slice(11, 16)}–${s[1].slice(11, 16)} €${s[2]}`).join(", "))
@@ -492,14 +494,18 @@ class HomeHeatingPanel extends HTMLElement {
       ln.upload && ln.upload.time ? el("p", { class: ln.upload.ok ? "muted" : "warn" }, `${ln.upload.time.slice(0, 16).replace("T", " ")}: ${ln.upload.message}`) : null,
       log.error ? el("p", { class: "warn" }, log.error) : null,
       rows.length ? el("div", { class: "scroll" }, el("table", { class: "days" },
-        el("tr", {}, ["Date", "Outside", "Inside", "kWh", "Cost", "Starts", "Lowered h", "Boost h", "Change h", "Export kWh", "Export €", "Limited h", "Variant", "Useful", "Warm"]
+        el("tr", {}, ["Date", "Outside", "Inside", "Water calc", "Water HP", "kWh", "Cost", "Starts", "Lowered h", "Boost h", "Change h", "Export kWh", "Export €", "Limited h", "Variant", "Useful", "Warm"]
           .map((h, i) => el("th", { class: i ? "value" : "" }, h))),
         rows.map((r) => el("tr", {},
           el("td", {}, r.date),
           el("td", { class: "value" }, fmt(r.outside_avg)),
           el("td", { class: "value" }, fmt(r.inside_avg)),
+          el("td", { class: "value" }, fmt(r.water_calc_avg)),
+          el("td", { class: "value", title: (r.settings || {}).writes_water_temp ? "written by Home Heating" : "not written by Home Heating" },
+            `${fmt(r.water_hp_avg)}${(r.settings || {}).writes_water_temp ? "" : " *"}`),
           el("td", { class: "value" }, fmt(r.kwh)),
-          el("td", { class: "value" }, `€ ${(r.cost || 0).toFixed(2)}`),
+          el("td", { class: "value", title: r.priced_share < 0.9 ? "mostly the fixed price: no price from the price sensor" : "" },
+            `€ ${(r.cost || 0).toFixed(2)}${r.priced_share !== null && r.priced_share < 0.9 ? " *" : ""}`),
           el("td", { class: "value" }, fmt(r.starts)),
           el("td", { class: "value" }, fmt(r.lowered_h)),
           el("td", { class: "value" }, fmt(r.boost_h)),
@@ -511,7 +517,9 @@ class HomeHeatingPanel extends HTMLElement {
           el("td", { class: "value" }, r.useful === null || r.useful === undefined ? "–" : r.useful ? "yes" : "no"),
           el("td", { class: "value" }, r.warm_on_time === null || r.warm_on_time === undefined ? "–" : r.warm_on_time ? "yes" : "no"))))) 
         : el("p", { class: "muted" }, log.days ? "No days logged yet." : "Loading…"),
-      el("p", { class: "muted legend-note" }, "The last 60 days. The downloads have all days, with all settings that were used."));
+      el("p", { class: "muted legend-note" }, "The last 60 days. Water calc: what Home Heating calculates; Water HP: the "
+        + "heat pump's water target while running (* not written by Home Heating that day). Cost *: mostly the fixed "
+        + "price, the price sensor gave no price. The downloads have all days, with all settings that were used."));
     return [status, days];
   }
 

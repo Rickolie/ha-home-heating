@@ -2,6 +2,8 @@
 
 import base64
 import json
+from datetime import timedelta
+from unittest.mock import patch
 
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -84,3 +86,21 @@ async def test_public_repository_is_refused(hass: HomeAssistant, aioclient_mock)
     assert "is public: not uploaded" in message
     assert not any(method.lower() == "put" for method, *_ in aioclient_mock.mock_calls)
     assert entry.runtime_data.status()["learning"]["upload"]["ok"] is False
+
+
+async def test_day_log_shows_who_sets_the_water_temperature(hass: HomeAssistant) -> None:
+    water = "sensor.sparrow_p60_heat_pump_water_target_temperature"
+    entry = await setup(hass, {OUTSIDE: "5", POWER: "800", water: "32.1"}, stub_devices=False, hp_enabled=True,
+                        outputs_enabled=True, out_water_temp_entity="", simple_enabled=False)
+    c = entry.runtime_data
+    await tick(hass, entry)
+    later = dt_util.utcnow() + timedelta(minutes=1)
+    with patch("homeassistant.util.dt.utcnow", return_value=later), \
+         patch("homeassistant.util.dt.now", return_value=dt_util.as_local(later)):
+        await tick(hass, entry)
+    day = c.export()["days"][-1]
+    assert day["settings"]["writes_water_temp"] is False
+    assert day["water_calc_avg"] == 32.5 and day["water_hp_avg"] == 32.1  # lookup table at 5 °C vs the heat pump
+    assert day["priced_share"] == 0  # no price sensor: the fixed price
+    assert "only calculated" in c.status()["watchdog"]["checks"]["hp_output"]["message"]
+    assert c.status()["price_now"] == {"price": 0.3, "from_sensor": False}

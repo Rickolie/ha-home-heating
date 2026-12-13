@@ -455,7 +455,7 @@ class Controller:
             ),
             s_ff, self.ff_state,
         )
-        self._log_day(now, ts, smart, used, readings, s)
+        self._log_day(now, ts, smart, used, readings, s, ff)
 
         # 2c. Ventilation boost
         if s["vent_enabled"]:
@@ -507,6 +507,8 @@ class Controller:
             "ventilation": {"active": vent_active, "reason": vent_reason},
             "boiler": {**asdict(boiler), "legionella": self.boiler_state.legionella, "holiday": holiday,
                        "price_plan": self._plan_view()},
+            "price_now": dict(zip(("price", "from_sensor"), self._price_now(ts), strict=True)),
+            "water_written_to": s["out_water_temp_entity"] if s["outputs_enabled"] and s["hp_enabled"] else None,
             "smart": self._smart_view(smart, used, now),
             "solar": self._solar_view(solar, readings, s),
             "learning": self._learning_view(now),
@@ -546,20 +548,23 @@ class Controller:
         day["date"] = today
         for key in ("total_s", "normal_s", "lowered_s", "boost_s", "kwh", "cost", "outside_sum", "outside_s",
                     "inside_sum", "inside_s", "inside_normal_sum", "inside_normal_s", "solar_limited_s",
-                    "export_kwh", "export_cost"):
+                    "export_kwh", "export_cost", "priced_s", "water_calc_sum", "water_calc_s",
+                    "water_hp_sum", "water_hp_s"):
             day.setdefault(key, 0.0)
         day.setdefault("starts", 0)
         day.setdefault("returns", [])
         return day
 
     def _log_day(self, now: datetime, ts: float, smart, used: float | None, readings: dict[str, Reading],
-                 s: dict) -> None:
+                 s: dict, ff: ff_logic.FeedforwardResult) -> None:
         """Sums per day, for the learning mode and the history: energy, cost, temperatures, compressor
         starts, how long the target was normal / lowered / boosted, and the settings that were used.
         Days where smart heating changed the target for a large part are left out of the history curves
         (their averages mix two situations)."""
         day = self._day(now)
         day["settings"] = {k: s.get(k) for k in learning_logic.SNAPSHOT}
+        # who sets the water temperature: only Home Heating when all three are set
+        day["settings"]["writes_water_temp"] = bool(s["outputs_enabled"] and s["hp_enabled"] and s["out_water_temp_entity"])
         inside, outside = readings["in_inside_temp"].value, readings["in_outside_temp"].value
         power = readings["in_heat_pump_power"].value
         running = power is not None and power > s["min_run_power"]
@@ -586,8 +591,19 @@ class Controller:
             day["boost_s"] += seconds
         if power is not None:
             kwh = max(power, 0) / 1000 * seconds / 3600
+            price, from_sensor = self._price_now(ts)
             day["kwh"] += kwh
-            day["cost"] += kwh * self._price_now(ts)
+            day["cost"] += kwh * price
+            if from_sensor:
+                day["priced_s"] += seconds
+        # the water temperature Home Heating calculates, and what the heat pump actually has
+        if ff.water_temp is not None and ff.demand == "heat":
+            day["water_calc_sum"] += ff.water_temp * seconds
+            day["water_calc_s"] += seconds
+        water_hp = readings["in_water_target_temp"].value
+        if water_hp is not None and running:
+            day["water_hp_sum"] += water_hp * seconds
+            day["water_hp_s"] += seconds
         grid, price = self._grid_import(readings, s), readings["in_return_price"].value
         if grid is not None and grid < 0:
             day["export_kwh"] += -grid / 1000 * seconds / 3600
@@ -636,14 +652,15 @@ class Controller:
                 "grid_import": self._grid_import(readings, s), "current_limit": _float(st.state) if st else None,
                 "next_cycle": _iso(cycle + s["solar_cycle_minutes"] * 60) if cycle else None}
 
-    def _price_now(self, ts: float) -> float:
-        """€ per kWh now: the price sensor (read every 15 minutes), else the fixed price (History tab)."""
+    def _price_now(self, ts: float) -> tuple[float, bool]:
+        """(€ per kWh now, from the price sensor). The price sensor (read every 15 minutes), else the fixed
+        price (History tab)."""
         if self._prices is None or ts - self._prices[0] > 900:
             self._prices = (ts, self._price_slots() if self.s["price_entity"] else [])
         for start, end, price in self._prices[1]:
             if start <= ts < end:
-                return price
-        return self.s["energy_price"]
+                return price, True
+        return self.s["energy_price"], False
 
     def mixed_days(self) -> set[str]:
         """Days on which the target differed from normal for more than 10 % of the recorded time."""
@@ -878,6 +895,12 @@ class Controller:
             devices += [s["vent_entity"]]
         if "boiler" in parts:
             devices += [s["element_switch"], s["valve_entity"]] + ([s["instant_switch"]] if s["use_instant"] else [])
+        if "hp" in parts:
+            if not s["out_water_temp_entity"]:
+                checks["hp_output"] = ("warning", "Control the heat pump is on, but 'Write water temperature to' is "
+                                       "empty: the water temperature is only calculated")
+            else:
+                checks["hp_output"] = ("ok", "")
         if "solar" in parts:
             devices += [s["solar_limit_entity"]]
             if not s["solar_limit_entity"] or not s["solar_rated_power"]:
