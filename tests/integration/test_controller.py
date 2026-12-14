@@ -300,14 +300,28 @@ async def test_weather_sensor_saved_as_text_and_status_shows_its_name(hass: Home
     assert hass.states.get(MET_SENSOR).state == "4.0"
 
 
-async def test_water_temperature_rounded_to_the_thermostat_step(hass: HomeAssistant, calls) -> None:
-    """A climate entity that takes 2 °C steps gets 32, not 32.5, so it can follow the command."""
-    states = {"sensor.sparrow_p60_heat_pump_outside_temperature": "5",
-              "climate.manual": ("heat", {"temperature": 28, "target_temp_step": 2, "min_temp": 10, "max_temp": 60})}
+async def test_water_temperature_with_decimals_also_when_the_step_is_one(hass: HomeAssistant, calls) -> None:
+    """The DIYLess advertises steps of 1 °C but takes decimals: write 32.5, not 32 or 33."""
+    attrs = {"target_temp_step": 1, "min_temp": 10, "max_temp": 60}
+    states = {"sensor.sparrow_p60_heat_pump_outside_temperature": "5", "climate.manual": ("heat", {"temperature": 28, **attrs})}
     entry = await setup(hass, states, outputs_enabled=True, hp_enabled=True, out_water_temp_entity="climate.manual",
-                        simple_outside_temp=30)
-    order = await tick(hass, entry)
-    assert 'climate.set_temperature climate.manual {"temperature": 32.0}' in order
+                        simple_outside_temp=30, out_min_change=0.1)
+    assert 'climate.set_temperature climate.manual {"temperature": 32.5}' in await tick(hass, entry)
+
+
+async def test_a_device_that_rounds_is_not_written_every_minute(hass: HomeAssistant, calls) -> None:
+    """A thermostat that rounds 32.5 to 33 has followed; changes smaller than half its step are not written."""
+    attrs = {"target_temp_step": 1, "min_temp": 10, "max_temp": 60}
+    states = {"sensor.sparrow_p60_heat_pump_outside_temperature": "5", "climate.manual": ("heat", {"temperature": 28, **attrs})}
+    entry = await setup(hass, states, outputs_enabled=True, hp_enabled=True, out_water_temp_entity="climate.manual",
+                        simple_outside_temp=30, out_min_change=0.1)
+    c = entry.runtime_data
+    assert 'climate.set_temperature climate.manual {"temperature": 32.5}' in await tick(hass, entry)
+    hass.states.async_set("climate.manual", "heat", {"temperature": 33, **attrs})  # rounded by the device
+    assert not any("climate.manual" in x for x in await tick(hass, entry))  # followed, not written again
+    assert c.rounds["climate.manual"] is True
+    assert "command_climate.manual" not in c.status()["watchdog"]["checks"] or \
+        c.status()["watchdog"]["checks"]["command_climate.manual"]["state"] == "ok"
 
 
 async def test_command_not_repeated_while_waiting_for_the_device(hass: HomeAssistant, calls) -> None:

@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import math
 import logging
 import re
 from collections import deque
@@ -80,13 +79,6 @@ LEAK_MIN_DIFF = 10.0  # °C boiler warmer than the CV water before a leak can ma
 CHANGED_OUTSIDE_WARN_S = 3600  # warn this long after a device was last changed by someone else
 
 
-def _round_to_step(value: float, step: float | None) -> float:
-    """The value the device can take: rounded to its step (e.g. 0.5 °C), so it can follow the command exactly."""
-    if not step or step <= 0:
-        return value
-    return round(math.floor(value / step + 0.5) * step, 3)
-
-
 def _domain(entity_id: str) -> str:
     return entity_id.split(".", 1)[0]
 
@@ -129,6 +121,7 @@ class Controller:
         self.outside_samples: deque[tuple[float, float]] = deque()
         self.commands: dict[str, dict] = {}  # entity -> command that has to be followed
         self.command_failures: dict[str, str] = {}
+        self.rounds: dict[str, bool] = {}  # entity -> the device rounds a written value to its step
         self.followed: dict[str, dict] = {}  # entity -> last command the device took
         self.changed_outside: dict[str, dict] = {}  # entity -> {at, message}: changed by someone else
         # boiler heat loss: measured periods, the fit, the period being measured, the leak warning
@@ -844,11 +837,13 @@ class Controller:
             low, high = _float(st.attributes.get("min")), _float(st.attributes.get("max"))
             step = _float(st.attributes.get("step"))
             service, key = "set_value", "value"
-        value = _round_to_step(value, step)
+        value = round(value, 2)
         if low is not None:
             value = max(value, low)
         if high is not None:
             value = min(value, high)
+        if self.rounds.get(entity_id) and step:
+            min_change = max(min_change, step / 2)  # the device rounds: it cannot show a smaller change
         if current is not None and abs(current - value) < min_change:
             return []
         return [Action(entity_id, domain, service, {key: value}, f"{label} {value:g}", ("value", value))]
@@ -992,8 +987,21 @@ class Controller:
             return st.state == value
         if kind == "attr_percentage":
             return _float(st.attributes.get("percentage")) == value
-        current = _float(st.attributes.get("temperature")) if _domain(entity_id) in ("climate", "water_heater") else _float(st.state)
-        return current is not None and abs(current - value) < 0.15
+        thermostat = _domain(entity_id) in ("climate", "water_heater")
+        current = _float(st.attributes.get("temperature")) if thermostat else _float(st.state)
+        if current is None:
+            return False
+        if abs(current - value) <= 0.001:
+            self.rounds[entity_id] = False  # took the exact value: write with full precision
+            return True
+        if abs(current - value) < 0.15:
+            return True
+        # Some devices round to their step (e.g. 0.5 or 1 °C): followed when it shows the nearest step
+        step = _float(st.attributes.get("target_temp_step" if thermostat else "step"))
+        if step and abs(current - value) <= step / 2 + 0.001:
+            self.rounds[entity_id] = True
+            return True
+        return False
 
     # ----------------------------------------------------------------------------- watchdog
 
