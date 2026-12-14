@@ -282,6 +282,8 @@ class HomeHeatingPanel extends HTMLElement {
         const a = (pr.answers || {})[n];
         return `${n}: ${a === undefined ? "–" : a === 0 ? "home" : a === -1 ? "at work" : `away ${a} d`}`;
       }).join(", ")) : null,
+      Object.keys(pr.away_until || {}).length ? row("Away by their answer", Object.entries(pr.away_until)
+        .map(([n, until]) => `${n} until ${until}`).join(", ") + " (not asked meanwhile)") : null,
       pr.error ? el("div", { class: "note" }, pr.error) : null) : null;
 
     const ln = d.learning || {};

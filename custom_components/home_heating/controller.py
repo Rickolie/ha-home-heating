@@ -150,7 +150,10 @@ class Controller:
         self.learning: dict = {"param": None, "run": None, "results": {}}
         self.upload: dict = {}
         self.solar_cycle: float | None = None  # when the solar limit last changed (start of the cycle)
-        self.presence: dict = {"date": None, "answers": {}, "asked": None, "created": [], "error": None}
+        # away_until: per person the last day away by their answer; away_end: away from the answers is in the
+        # calendar until this date (exclusive); work_created: dates with a work period from the answers
+        self.presence: dict = {"date": None, "answers": {}, "asked": None, "away_until": {}, "away_end": None,
+                               "work_created": [], "error": None}
         self._mqtt_unsub = None
 
     # ----------------------------------------------------------------------------- life cycle
@@ -1287,8 +1290,14 @@ class Controller:
         if not s["presence_enabled"] or not names:
             return
         tomorrow = (dt_util.now() + timedelta(days=1)).date().isoformat()
-        self.presence = {**self.presence, "date": tomorrow, "answers": {}, "asked": dt_util.now().isoformat(), "error": None}
+        away_until = self.presence.get("away_until") or {}
+        # people away by an earlier answer are not asked: they count as away
+        answers = {n: d for n in names if (d := presence_logic.still_away(away_until.get(n), tomorrow))}
+        self.presence = {**self.presence, "date": tomorrow, "answers": answers, "asked": dt_util.now().isoformat(),
+                         "error": None, "not_asked": sorted(answers)}
         for name in names:
+            if name in answers:
+                continue
             question = s["presence_question"].replace("{person}", name)
             if s["presence_mqtt"]:
                 await self._async_mqtt("presence/question", {"person": name, "question": question, "date": tomorrow},
@@ -1328,6 +1337,9 @@ class Controller:
         if parsed is None:
             return
         date, name, answer = parsed
+        if answer == presence_logic.HOME:
+            await self.async_home_today(name)
+            return
         if date != self.presence.get("date"):
             await self._async_phone(name, f"This question was for {date}; the answer is not used.", [])
             return
@@ -1347,7 +1359,14 @@ class Controller:
             if not self.presence.get("date"):
                 self.presence["date"] = (dt_util.now() + timedelta(days=1)).date().isoformat()
             self.presence["answers"] = {**self.presence.get("answers", {}), name: days}
+            away_until = dict(self.presence.get("away_until") or {})
+            if days >= 1:
+                away_until[name] = presence_logic.last_away_day(self.presence["date"], days)
+            else:
+                away_until.pop(name, None)
+            self.presence["away_until"] = away_until
             result = f"{name}: {presence_logic.describe(days)} on {self.presence['date']}"
+            await self._async_shorten_if_needed()
             await self._async_create_away_event()
             await self._async_phone(name, presence_logic.confirm_text(days),
                                     presence_logic.confirm_buttons(self.presence["date"], name, days))
@@ -1356,7 +1375,8 @@ class Controller:
         return result
 
     async def _async_create_away_event(self) -> None:
-        """Everybody is away (or at work): add the away or work period to the calendar, once per date."""
+        """Everybody is away (or at work): add the away or work period to the calendar. Away days that are
+        already in the calendar from earlier answers ('away_end') are not added again."""
         s = self.s
         names = presence_logic.people(s["presence_people"])
         result = presence_logic.summary(self.presence.get("answers", {}), names)
@@ -1365,16 +1385,18 @@ class Controller:
             return
         kind, days = result
         start = dt_util.parse_date(date)
-        made = self.presence.get("created_days", {}).get(date)  # days of away already added, 0: a work period
-        if date in self.presence.get("created", []):
-            if kind != "away" or made is None or days <= made:
-                return
-            start, days = start + timedelta(days=made), days - made  # longer away: add the extra days
         description = ", ".join(f"{n}: {presence_logic.describe(d)}" for n, d in self.presence["answers"].items())
         if kind == "away":
+            end = start + timedelta(days=days)
+            covered = dt_util.parse_date(self.presence.get("away_end") or date)
+            start = max(start, covered)
+            if start >= end:
+                return
             event = {"summary": f"{s['away_word']} (from the answers)", "start_date": start.isoformat(),
-                     "end_date": (start + timedelta(days=days)).isoformat()}
+                     "end_date": end.isoformat()}
         else:
+            if date in self.presence.get("work_created", []):
+                return
             day = dt_util.start_of_local_day(start)
             (lh, lm), (bh, bm) = ((int(p) for p in s[k].split(":")) for k in ("work_leave_time", "work_back_time"))
             event = {"summary": f"{s['work_word']} (from the answers)",
@@ -1386,14 +1408,74 @@ class Controller:
                 {"entity_id": s["away_calendar"], "description": description, **event},
                 blocking=True,
             )
-            self.presence["created"] = [*[d for d in self.presence.get("created", []) if d != date][-30:], date]
-            made_days = self.presence.get("created_days", {})
-            total = (made or 0) + days if kind == "away" else 0
-            self.presence["created_days"] = {**{d: v for d, v in made_days.items() if d in self.presence["created"]},
-                                             date: total}
+            if kind == "away":
+                self.presence["away_end"] = event["end_date"]
+            else:
+                self.presence["work_created"] = [*self.presence.get("work_created", [])[-30:], date]
             await self.async_refresh_calendar()
         except Exception as err:  # noqa: BLE001 - reported by the watchdog
             self.presence["error"] = f"could not add the away period to {s['away_calendar']}: {err}"
+
+    async def _async_shorten_if_needed(self) -> None:
+        """Someone is home after all (or away shorter): shorten the away period from the answers."""
+        date = self.presence.get("date")
+        names = presence_logic.people(self.s["presence_people"])
+        result = presence_logic.summary(self.presence.get("answers", {}), names)
+        wanted = dt_util.parse_date(date) + timedelta(days=result[1] if result and result[0] == "away" else 0)
+        away_end = self.presence.get("away_end")
+        too_long = away_end is not None and dt_util.parse_date(away_end) > wanted
+        work_not_needed = result is None and date in self.presence.get("work_created", [])
+        if too_long or work_not_needed:
+            await self._async_cut_answer_events(wanted)
+
+    async def async_home_today(self, person: str) -> str:
+        """'Home today': back early. The person is home from today; the away period from the answers ends today."""
+        names = presence_logic.people(self.s["presence_people"])
+        name = next((n for n in names if n.lower() == str(person).strip().lower()), None)
+        if name is None:
+            return f"unknown person {person!r}"
+        today = dt_util.now().date()
+        self.presence["away_until"] = {k: v for k, v in (self.presence.get("away_until") or {}).items() if k != name}
+        if name in self.presence.get("answers", {}):
+            self.presence["answers"] = {**self.presence["answers"], name: 0}
+        await self._async_cut_answer_events(today)
+        await self._async_phone(name, "Welcome home ✓ The heating is back to normal.", [])
+        await self.async_tick()
+        return f"{name}: home from today"
+
+    async def _async_cut_answer_events(self, cut) -> None:
+        """Remove the part from `cut` (a date) of the events this integration added from the answers. Events
+        you made yourself are never changed. Needs a calendar that can change events (Local Calendar)."""
+        from homeassistant.components.calendar import DATA_COMPONENT, CalendarEntityFeature  # noqa: PLC0415
+
+        s = self.s
+        tail = "(from the answers)"
+        entity = self.hass.data[DATA_COMPONENT].get_entity(s["away_calendar"]) if DATA_COMPONENT in self.hass.data else None
+        try:
+            if entity is None:
+                raise ValueError("calendar not found")
+            needed = CalendarEntityFeature.DELETE_EVENT | CalendarEntityFeature.UPDATE_EVENT
+            if (entity.supported_features or 0) & needed != needed:
+                raise ValueError("this calendar cannot change events; shorten the away period yourself")
+            begin = dt_util.start_of_local_day(cut) - timedelta(days=60)
+            events = await entity.async_get_events(self.hass, begin, begin + timedelta(days=400))
+            for e in events:
+                if not (e.summary or "").endswith(tail) or not e.uid:
+                    continue
+                start = e.start if not isinstance(e.start, datetime) else dt_util.as_local(e.start).date()
+                end = e.end if not isinstance(e.end, datetime) else dt_util.as_local(e.end).date() + timedelta(days=1)
+                if start >= cut:
+                    await entity.async_delete_event(e.uid)
+                elif end > cut and not isinstance(e.start, datetime):
+                    await entity.async_update_event(e.uid, {"summary": e.summary, "dtstart": e.start, "dtend": cut,
+                                                            "description": e.description or ""})
+        except Exception as err:  # noqa: BLE001 - reported by the watchdog
+            self.presence["error"] = f"could not shorten the away period in {s['away_calendar']}: {err}"
+        away_end = self.presence.get("away_end")
+        if away_end and dt_util.parse_date(away_end) > cut:
+            self.presence["away_end"] = cut.isoformat()
+        self.presence["work_created"] = [d for d in self.presence.get("work_created", []) if d < cut.isoformat()]
+        await self.async_refresh_calendar()
 
     async def _async_subscribe_answers(self) -> None:
         """Answers on MQTT: <base>/presence/answer {"person", "answer"} or <base>/presence/answer/<person> "no 3"."""

@@ -17,7 +17,18 @@ def test_buttons_round_trip() -> None:
 
 
 def test_longer_away_buttons() -> None:
-    assert [b["title"] for b in presence.confirm_buttons("d", "Rick", 1)] == ["2 days", "3 days", "1 week"]
-    assert [b["title"] for b in presence.confirm_buttons("d", "Rick", 2)] == ["3 days", "1 week"]
-    assert presence.confirm_buttons("d", "Rick", 0) == [] and presence.confirm_buttons("d", "Rick", 7) == []
-    assert presence.parse(presence.parse_action(presence.confirm_buttons("d", "Rick", 1)[2]["action"])[2]) == 7
+    titles = lambda days: [b["title"] for b in presence.confirm_buttons("d", "Rick", days)]
+    assert titles(1) == ["2 days", "3 days", "Home today"]
+    assert titles(3) == ["1 week", "2 weeks", "Home today"]
+    assert titles(21) == ["4 weeks", "Home today"] and titles(28) == ["Home today"]
+    assert presence.confirm_buttons("d", "Rick", 0) == []
+    assert presence.parse(presence.parse_action(presence.confirm_buttons("d", "Rick", 7)[1]["action"])[2]) == 21
+    assert presence.parse_action(presence.confirm_buttons("d", "Rick", 1)[2]["action"])[2] == presence.HOME
+
+
+def test_away_by_an_earlier_answer() -> None:
+    until = presence.last_away_day("2026-12-14", 3)
+    assert until == "2026-12-16"
+    assert presence.still_away(until, "2026-12-15") == 2
+    assert presence.still_away(until, "2026-12-16") == 1
+    assert presence.still_away(until, "2026-12-17") is None and presence.still_away(None, "2026-12-15") is None

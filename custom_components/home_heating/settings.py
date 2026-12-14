@@ -306,7 +306,13 @@ SECTIONS = [
         "help": (
             "Every evening each person gets 'Will you be at home tomorrow?' with the buttons Yes / Work / No in "
             "the Home Assistant app. When everybody is away, the away period is added to the calendar; when "
-            "everybody is away or at work, a work period for tomorrow.\n\n"
+            "everybody is away or at work, a work period for tomorrow. No answer counts as at home.\n\n"
+            "Away for longer: whoever answered away for several days is not asked again until the last evening and "
+            "counts as away meanwhile; the others are still asked. After an away answer the notification has "
+            "buttons for longer (up to 4 weeks) and 'Home today', which also works days later: the away period "
+            "from the answers then ends today. Someone answering yes after all also shortens it. Only events "
+            "added from the answers are changed, never your own; this needs a calendar that can change events "
+            "(Local Calendar).\n\n"
             "Other ways to answer: the action home_heating.presence_answer, or MQTT topic "
             "<base>/presence/answer with {\"person\": \"Rick\", \"answer\": \"no 3\"}. Answers: yes, work, no "
             "(1 day), or no and a number of days."
@@ -318,8 +324,8 @@ SECTIONS = [
             {"key": "presence_phones", "requires": "presence_enabled", "type": "text", "default": "",
              "label": "Their phones (Home Assistant app)",
              "help": "Per person the app's notify action, e.g. 'Rick: notify.mobile_app_pixel_10, Anna: "
-             "notify.mobile_app_galaxy_s23' (Developer tools → Actions, type mobile_app). After No, the buttons "
-             "2 days, 3 days and 1 week. Tapping a button needs a connection to Home Assistant (home network, "
+             "notify.mobile_app_galaxy_s23' (Developer tools → Actions, type mobile_app). After No, buttons for "
+             "longer and 'Home today'. Tapping a button needs a connection to Home Assistant (home network, "
              "Tailscale or Home Assistant Cloud)."},
             {"key": "presence_time", "requires": "presence_enabled", "type": "time", "default": "20:00", "label": "Ask at"},
             {"key": "presence_question", "requires": "presence_enabled", "type": "text", "label": "Question",

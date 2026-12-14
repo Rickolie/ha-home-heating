@@ -14,6 +14,8 @@ hours. As soon as someone is at home, nothing is added.
 from __future__ import annotations
 
 import re
+from datetime import date as Date
+from datetime import timedelta
 
 YES = {"yes", "y", "ja", "j", "home", "thuis"}
 WORK = {"work", "w", "werk", "working", "werken"}
@@ -72,7 +74,8 @@ def describe(days: int) -> str:
 # ----------------------------------------------------------------------------- Home Assistant app
 
 ACTION_PREFIX = "HOME_HEATING_PRESENCE"
-EXTRA_DAYS = (2, 3, 7)  # buttons after "no": longer away
+EXTRA_DAYS = (2, 3, 7, 14, 21, 28)  # buttons after "no": longer away (the next two)
+HOME = "home"  # button answer: back home today, also days later
 
 
 def phones(text: str) -> dict[str, str]:
@@ -108,12 +111,16 @@ def question_buttons(date: str, name: str) -> list[dict]:
             for answer, title in (("yes", "Yes"), ("work", "Work"), ("no", "No"))]
 
 
+def days_title(days: int) -> str:
+    return f"{days // 7} week{'s' if days > 7 else ''}" if days % 7 == 0 else f"{days} days"
+
+
 def confirm_buttons(date: str, name: str, days: int) -> list[dict]:
-    """After an away answer: buttons to make it longer."""
+    """After an away answer: the next two longer periods, and 'Home today' for coming back early."""
     if days < 1:
         return []
-    return [{"action": action_id(date, name, f"no {d}"), "title": "1 week" if d == 7 else f"{d} days"}
-            for d in EXTRA_DAYS if d > days]
+    longer = [{"action": action_id(date, name, f"no {d}"), "title": days_title(d)} for d in EXTRA_DAYS if d > days][:2]
+    return [*longer, {"action": action_id(date, name, HOME), "title": "Home today"}]
 
 
 def confirm_text(days: int) -> str:
@@ -122,9 +129,22 @@ def confirm_text(days: int) -> str:
     if days == WORK_DAY:
         return "At work tomorrow, home in the evening ✓"
     away = "Away tomorrow" if days == 1 else f"Away {days} days from tomorrow"
-    return f"{away} ✓" + (" Longer away? Tap below." if days < max(EXTRA_DAYS) else "")
+    return (f"{away} ✓ You are not asked again until the last evening. Longer away, or back early? Tap below "
+            "(also later).")
 
 
 def notification_tag(name: str) -> str:
     """The same tag for question and confirmation: the confirmation replaces the question."""
     return "home_heating_presence_" + re.sub(r"\W+", "_", name.lower())
+
+
+def last_away_day(date: str, days: int) -> str:
+    """The last day away: 'no 3' from 2026-12-14 is away 14, 15 and 16 December."""
+    return (Date.fromisoformat(date) + timedelta(days=days - 1)).isoformat()
+
+
+def still_away(until: str | None, date: str) -> int | None:
+    """Days a person is still away from `date` by an earlier answer, None when not away that day."""
+    if not until or until < date:
+        return None
+    return (Date.fromisoformat(until) - Date.fromisoformat(date)).days + 1

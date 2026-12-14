@@ -4,7 +4,14 @@ import json
 from datetime import timedelta
 from unittest.mock import patch
 
+from homeassistant.components.calendar import (
+    DATA_COMPONENT,
+    CalendarEntity,
+    CalendarEntityFeature,
+    CalendarEvent,
+)
 from homeassistant.core import HomeAssistant, SupportsResponse
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_mqtt_message
 
@@ -166,7 +173,7 @@ async def test_presence_buttons_in_the_home_assistant_app(hass: HomeAssistant) -
     assert (events[0]["start"], events[0]["end"]) == (tomorrow.isoformat(), (tomorrow + timedelta(days=1)).isoformat())
     confirm = sent[-1]
     assert confirm["message"].startswith("Away tomorrow ✓") and confirm["data"]["tag"] == question["data"]["tag"]
-    assert [b["title"] for b in confirm["data"]["actions"]] == ["2 days", "3 days", "1 week"]
+    assert [b["title"] for b in confirm["data"]["actions"]] == ["2 days", "3 days", "Home today"]
 
     # tap 3 days: the away period is made longer with the extra days
     hass.bus.async_fire("mobile_app_notification_action", {"action": confirm["data"]["actions"][1]["action"]})
@@ -208,3 +215,112 @@ async def test_presence_phone_name_and_old_warning(hass: HomeAssistant) -> None:
     hass.config_entries.async_update_entry(entry, options={**entry.options, "presence_phones": "Bob: mobile_app_pixel_10"})
     await hass.async_block_till_done()
     assert "Bob not in People" in c.status()["watchdog"]["checks"]["presence"]["message"]
+
+
+
+class AnswerCalendar(CalendarEntity):
+    """A calendar that can add, change and remove events, like the Local Calendar."""
+
+    _attr_name = "Home Heating"
+    _attr_supported_features = (CalendarEntityFeature.CREATE_EVENT | CalendarEntityFeature.DELETE_EVENT
+                                | CalendarEntityFeature.UPDATE_EVENT)
+
+    def __init__(self) -> None:
+        self.entity_id = CALENDAR
+        self.items: list[CalendarEvent] = []
+
+    @property
+    def event(self):
+        return None
+
+    async def async_get_events(self, hass, start_date, end_date):
+        return list(self.items)
+
+    async def async_create_event(self, **kwargs) -> None:
+        self.items.append(CalendarEvent(start=kwargs["dtstart"], end=kwargs["dtend"], summary=kwargs["summary"],
+                                        description=kwargs.get("description"), uid=str(len(self.items) + 1)))
+
+    async def async_delete_event(self, uid, recurrence_id=None, recurrence_range=None) -> None:
+        self.items = [e for e in self.items if e.uid != uid]
+
+    async def async_update_event(self, uid, event, recurrence_id=None, recurrence_range=None) -> None:
+        self.items = [CalendarEvent(start=event["dtstart"], end=event["dtend"], summary=event["summary"],
+                                    description=event.get("description"), uid=uid) if e.uid == uid else e
+                      for e in self.items]
+
+    def periods(self) -> list[tuple[str, str]]:
+        return [(str(e.start), str(e.end)) for e in self.items]
+
+
+async def answer_calendar(hass: HomeAssistant) -> AnswerCalendar:
+    await async_setup_component(hass, "calendar", {})
+    cal = AnswerCalendar()
+    await hass.data[DATA_COMPONENT].async_add_entities([cal])
+    return cal
+
+
+def day(offset: int) -> str:
+    return (dt_util.now().date() + timedelta(days=offset)).isoformat()
+
+
+async def test_away_person_is_not_asked_the_partner_is(hass: HomeAssistant) -> None:
+    cal = await answer_calendar(hass)
+    sent = []
+    for phone in ("mobile_app_rick", "mobile_app_anna"):
+        hass.services.async_register("notify", phone, lambda call, p=phone: sent.append((p, dict(call.data))))
+    entry = await setup(hass, {OUTSIDE: "5"}, stub_devices=False, smart_enabled=True, away_calendar=CALENDAR,
+                        presence_enabled=True, presence_people="Rick, Anna",
+                        presence_phones="Rick: mobile_app_rick, Anna: mobile_app_anna")
+    c = entry.runtime_data
+    await c.async_ask_presence()
+    await c.async_presence_answer("Rick", "no 21")  # three weeks away
+    await c.async_presence_answer("Anna", "yes")
+    assert cal.items == [] and c.presence["away_until"] == {"Rick": day(21)}
+
+    # the next evening only Anna is asked; Rick counts as away
+    sent.clear()
+    with patch("homeassistant.util.dt.now", return_value=dt_util.now() + timedelta(days=1)):
+        await c.async_ask_presence()
+        assert [p for p, _ in sent] == ["mobile_app_anna"]
+        assert c.presence["answers"] == {"Rick": 20} and c.presence["not_asked"] == ["Rick"]
+        await c.async_presence_answer("Anna", "no 2")  # now the house is empty: 2 days
+    assert cal.periods() == [(day(2), day(4))]
+
+
+async def test_home_today_shortens_the_away_period(hass: HomeAssistant) -> None:
+    cal = await answer_calendar(hass)
+    cal.items.append(CalendarEvent(start=dt_util.now().date() + timedelta(days=1),
+                                   end=dt_util.now().date() + timedelta(days=9), summary="Away skiing", uid="own"))
+    entry = await setup(hass, {OUTSIDE: "5"}, stub_devices=False, smart_enabled=True, away_calendar=CALENDAR,
+                        presence_enabled=True, presence_people="Rick, Anna")
+    c = entry.runtime_data
+    await c.async_ask_presence()
+    await c.async_presence_answer("Rick", "no 7")
+    await c.async_presence_answer("Anna", "no 7")
+    assert cal.periods()[1] == (day(1), day(8))
+
+    # two days later Rick taps 'Home today': the away period from the answers ends today, the own event stays
+    later = dt_util.now() + timedelta(days=3)
+    with patch("homeassistant.util.dt.now", return_value=later):
+        hass.bus.async_fire("mobile_app_notification_action", {"action": f"HOME_HEATING_PRESENCE|{day(1)}|Rick|home"})
+        await hass.async_block_till_done()
+    assert cal.periods() == [(day(1), day(9)), (day(1), day(3))]
+    assert "Rick" not in c.presence["away_until"]
+
+
+async def test_yes_after_all_removes_the_away_period(hass: HomeAssistant) -> None:
+    cal = await answer_calendar(hass)
+    entry = await setup(hass, {OUTSIDE: "5"}, stub_devices=False, smart_enabled=True, away_calendar=CALENDAR,
+                        presence_enabled=True, presence_people="Rick, Anna")
+    c = entry.runtime_data
+    await c.async_ask_presence()
+    await c.async_presence_answer("Rick", "no 3")
+    await c.async_presence_answer("Anna", "no 3")
+    assert cal.periods() == [(day(1), day(4))]
+    await c.async_presence_answer("Anna", "no 1")  # shorter
+    assert cal.periods() == [(day(1), day(2))]
+    await c.async_presence_answer("Anna", "yes")  # home after all
+    assert cal.periods() == []
+    await c.async_presence_answer("Anna", "no 2")  # away again: added again, not twice
+    await c.async_presence_answer("Anna", "no 2")
+    assert cal.periods() == [(day(1), day(3))]
