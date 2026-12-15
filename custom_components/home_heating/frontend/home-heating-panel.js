@@ -382,9 +382,15 @@ class HomeHeatingPanel extends HTMLElement {
     const how = (part, what) => part.learned
       ? `learned from ${part.days} days`
       : `estimated (${what})`;
-    const insideNote = model.inside_measured
-      ? how(model.inside, "too little difference in inside temperature in the history yet")
-      : "estimated (no inside temperature in the history)";
+    const inside = model.inside || {};
+    const insideNote = !model.inside_measured
+      ? "estimated (no inside temperature in the history)"
+      : inside.rejected
+        ? `estimated at about ${inside.estimate} °C water per °C inside; the ${inside.learned_value} learned from ${inside.days} days is ${inside.rejected} to be physical`
+          + " (the inside temperature in the history varied by sun and other gains, not by the water temperature)"
+        : inside.learned
+          ? `learned from ${inside.days} days: ${Number(inside.per_degree).toFixed(2)} °C water per °C inside`
+          : how(inside, "too little difference in inside temperature in the history yet");
 
     card.append(
       el("div", { class: "setpoint" },

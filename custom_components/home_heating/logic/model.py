@@ -11,6 +11,10 @@ From the days in the history:
      (enough days, and enough spread in the inside temperature)
    - estimated until then: heat loss is proportional to (inside - outside), so one °C warmer inside
      needs (1 - curve slope) °C warmer water
+   - a learned value is only used when it is physically plausible: at least 1 and between
+     PLAUSIBLE_LOW and PLAUSIBLE_HIGH times the estimate. When the old control set the water
+     temperature from the outside temperature only, the inside temperature varied by sun and other
+     gains instead of by the water temperature, and the learned value comes out far too low.
 3. COP: how much it drops per °C warmer water.
    - learned: from days with a different water temperature at the same outside temperature
    - estimated until then: 2.5 % of the COP per °C
@@ -37,6 +41,8 @@ MIN_DAYS_CUBIC = 10
 MIN_SPAN_CUBIC = 6.0  # °C outside
 MIN_DAYS_LEARN = 20
 MIN_INSIDE_SPREAD = 0.4  # °C standard deviation of the inside temperature
+PLAUSIBLE_LOW = 0.6  # learned inside shift, as a fraction of the estimate (1 - curve slope)
+PLAUSIBLE_HIGH = 1.6
 MIN_WATER_SPREAD = 0.5  # °C standard deviation of the water temperature, after the outside temperature
 DEFAULT_INSIDE = 20.0  # assumed inside temperature of the history without an inside sensor
 COP_DROP_ESTIMATE = 0.025  # fraction of the COP per °C warmer water
@@ -138,6 +144,22 @@ def _inside_shift(days: list[dict], water: dict, reference: float) -> tuple[floa
     return min(max(k, 0.3), 5.0), len(pts)  # physically plausible range
 
 
+def _inside_estimate(water: dict) -> float:
+    """Estimated °C water per °C inside, averaged over the data range: 1 - curve slope."""
+    lo, hi = water["x_min"], water["x_max"]
+    xs = [lo + (hi - lo) * i / 10 for i in range(11)]
+    return _mean([1 - slope(water, x) for x in xs])
+
+
+def plausible_inside_shift(learned: float, estimate: float) -> str | None:
+    """None when a learned inside shift is physically plausible, else the reason why not."""
+    if learned < max(1.0, PLAUSIBLE_LOW * estimate):
+        return "too low"
+    if learned > PLAUSIBLE_HIGH * estimate:
+        return "too high"
+    return None
+
+
 def _cop_drop(days: list[dict], water: dict, cop: dict) -> tuple[float | None, int]:
     """Learned COP change per °C warmer water, from the deviations of the days from the base curves."""
     pts = [(d["water_target_temp_avg"] - value(water, d["outside_temp_avg"]), d["cop_avg"] - value(cop, d["outside_temp_avg"]))
@@ -194,7 +216,10 @@ def build(days: list[dict], climate_mean: float = 10.5) -> dict | None:
     power = fit_curve([(d["outside_temp_avg"], d.get("power_avg")) for d in days])
     insides = [d["inside_temp_avg"] for d in days if d.get("inside_temp_avg") is not None]
     reference = round(_mean(insides), 1) if insides else DEFAULT_INSIDE
-    k_inside, inside_days = _inside_shift(days, water, reference)
+    k_learned, inside_days = _inside_shift(days, water, reference)
+    k_estimate = _inside_estimate(water)
+    rejected = plausible_inside_shift(k_learned, k_estimate) if k_learned is not None else None
+    k_inside = k_learned if rejected is None else None
     m_cop, cop_days = _cop_drop(days, water, cop) if cop else (None, 0)
 
     def water_at(setpoint: float, x: float) -> float:
@@ -214,7 +239,9 @@ def build(days: list[dict], climate_mean: float = 10.5) -> dict | None:
         "yearly": yearly,
         "reference_inside": reference,
         "inside_measured": bool(insides),
-        "inside": {"learned": k_inside is not None, "per_degree": k_inside, "days": inside_days},
+        "inside": {"learned": k_inside is not None, "per_degree": k_inside, "days": inside_days,
+                   "estimate": round(k_estimate, 2), "rejected": rejected,
+                   "learned_value": None if k_learned is None else round(k_learned, 2)},
         "cop_drop": {"learned": m_cop is not None, "per_degree": m_cop, "days": cop_days},
         "degree": {"water": water["degree"], "cop": cop["degree"] if cop else None,
                    "power": power["degree"] if power else None},

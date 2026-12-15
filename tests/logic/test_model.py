@@ -61,6 +61,26 @@ def test_inside_temperature_learned_from_data():
     assert w[21] - w[19] == pytest.approx(2.4, abs=0.15)
 
 
+def test_implausibly_low_learned_inside_shift_is_not_used():
+    # the old control set the water from the outside temperature only: the inside temperature
+    # varied by sun and gains, so the history suggests far too little water per °C inside
+    data = days(n=80, inside=lambda r: r.uniform(19.5, 22.5), water_per_inside=0.45)
+    m = build(data)
+    assert not m["inside"]["learned"] and m["inside"]["rejected"] == "too low"
+    assert m["inside"]["learned_value"] == pytest.approx(0.45, abs=0.05)
+    assert m["inside"]["estimate"] == pytest.approx(1.6, abs=0.2)
+    c = fit_curve([(d["outside_temp_avg"], d["water_target_temp_avg"]) for d in data])
+    w = {s: dict(table(m, "water", s))[0] for s in (19, 21)}
+    assert w[21] - w[19] == pytest.approx(2 * (1 - slope(c, 0)), abs=0.15)
+
+
+def test_plausible_range():
+    from logic.model import plausible_inside_shift
+    assert plausible_inside_shift(1.5, 1.8) is None
+    assert plausible_inside_shift(0.9, 1.2) == "too low"  # below 1 °C water per °C inside
+    assert plausible_inside_shift(3.5, 1.8) == "too high"
+
+
 def test_cop_drop_learned_and_estimated():
     learned = build(days(n=80, inside=lambda r: r.uniform(18, 23), water_per_inside=1.5, cop_per_water=-0.08))
     assert learned["cop_drop"]["learned"] and learned["cop_drop"]["per_degree"] == pytest.approx(-0.08, abs=0.01)
