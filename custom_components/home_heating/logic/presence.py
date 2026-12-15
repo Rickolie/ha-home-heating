@@ -78,6 +78,27 @@ EXTRA_DAYS = (2, 3, 7, 14, 21, 28)  # buttons after "no": longer away (the next 
 HOME = "home"  # button answer: back home today, also days later
 
 
+def name_map(text: str) -> dict[str, str]:
+    """"Rick: input_boolean.tomorrow_home_rick, Anna: ..." -> {"Rick": "input_boolean.tomorrow_home_rick", ...}"""
+    result = {}
+    for part in (text or "").split(","):
+        name, _, entity = part.partition(":")
+        if name.strip() and entity.strip():
+            result[name.strip()] = entity.strip()
+    return result
+
+
+def home_switch(days: int | None) -> bool:
+    """State of a person's 'home tomorrow' switch: on unless away (no answer counts as home, work is home in
+    the evening)."""
+    return days is None or days in (0, WORK_DAY)
+
+
+def switch_answer(on: bool) -> int:
+    """The answer for a switch the person changed: on = home (yes), off = away for one day (no)."""
+    return 0 if on else 1
+
+
 def phones(text: str) -> dict[str, str]:
     """Per person the notify action of the Home Assistant app.
 

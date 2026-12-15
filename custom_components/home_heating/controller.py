@@ -23,10 +23,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.core import Context, HomeAssistant, State, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
+    async_track_state_change_event,
     async_track_time_change,
     async_track_time_interval,
 )
@@ -155,6 +156,8 @@ class Controller:
         self.presence: dict = {"date": None, "answers": {}, "asked": None, "away_until": {}, "away_end": None,
                                "work_created": [], "error": None}
         self._mqtt_unsub = None
+        self._switch_unsub = None
+        self._own_contexts: deque[str] = deque(maxlen=20)  # switch changes made by Home Heating itself
 
     # ----------------------------------------------------------------------------- life cycle
 
@@ -169,11 +172,15 @@ class Controller:
         await self.async_refresh_forecast()
         await self.async_refresh_calendar()
         await self._async_subscribe_answers()
+        self._subscribe_switches()
         await self.async_tick()
         # always at start-up: the stored result has no list of days (graphs) and may be from long ago
         self.hass.async_create_background_task(self.async_recalculate_history(), "home_heating history")
 
     async def async_stop(self) -> None:
+        if self._switch_unsub:
+            self._switch_unsub()
+            self._switch_unsub = None
         if self._mqtt_unsub:
             self._mqtt_unsub()
             self._mqtt_unsub = None
@@ -205,6 +212,7 @@ class Controller:
         self.presence["error"] = None  # perhaps solved by the new settings; the next question tells
         await self.async_refresh_calendar()
         await self._async_subscribe_answers()
+        self._subscribe_switches()
         await self.async_tick()
 
     async def _async_calendar_interval(self, _now=None) -> None:
@@ -1176,6 +1184,11 @@ class Controller:
             elif unknown := [n for n in presence_logic.phones(s["presence_phones"])
                              if n.lower() not in {p.lower() for p in presence_logic.people(s["presence_people"])}]:
                 checks["presence"] = ("warning", f"Phones: {', '.join(unknown)} not in People, gets no question")
+            elif unknown := [n for n in presence_logic.name_map(s["presence_switches"])
+                             if n.lower() not in {p.lower() for p in presence_logic.people(s["presence_people"])}]:
+                checks["presence"] = ("warning", f"Home tomorrow switches: {', '.join(unknown)} not in People")
+            elif missing := [e for e in self._switches().values() if self.hass.states.get(e) is None]:
+                checks["presence"] = ("warning", f"Home tomorrow switch {', '.join(missing)} does not exist")
             else:
                 checks["presence"] = ("ok", "")
         return checks
@@ -1305,6 +1318,7 @@ class Controller:
             if s["presence_notify_service"]:
                 await self._async_notify(s["presence_notify_service"], {"message": question, "title": "Home Heating"})
             await self._async_phone(name, question, presence_logic.question_buttons(tomorrow, name))
+        await self._async_sync_switches()
         await self.async_tick()
 
     async def _async_notify(self, service_id: str, data: dict) -> None:
@@ -1366,6 +1380,7 @@ class Controller:
                 away_until.pop(name, None)
             self.presence["away_until"] = away_until
             result = f"{name}: {presence_logic.describe(days)} on {self.presence['date']}"
+            await self._async_sync_switches()
             await self._async_shorten_if_needed()
             await self._async_create_away_event()
             await self._async_phone(name, presence_logic.confirm_text(days),
@@ -1439,6 +1454,7 @@ class Controller:
         if name in self.presence.get("answers", {}):
             self.presence["answers"] = {**self.presence["answers"], name: 0}
         await self._async_cut_answer_events(today)
+        await self._async_sync_switches()
         await self._async_phone(name, "Welcome home ✓ The heating is back to normal.", [])
         await self.async_tick()
         return f"{name}: home from today"
@@ -1476,6 +1492,52 @@ class Controller:
             self.presence["away_end"] = cut.isoformat()
         self.presence["work_created"] = [d for d in self.presence.get("work_created", []) if d < cut.isoformat()]
         await self.async_refresh_calendar()
+
+    def _switches(self) -> dict[str, str]:
+        """Per person (as in People) the 'home tomorrow' input_boolean."""
+        names = {n.lower(): n for n in presence_logic.people(self.s["presence_people"])}
+        return {names[n.lower()]: e for n, e in presence_logic.name_map(self.s["presence_switches"]).items()
+                if n.lower() in names}
+
+    def _subscribe_switches(self) -> None:
+        """A person switching their 'home tomorrow' switch changes their answer."""
+        if self._switch_unsub:
+            self._switch_unsub()
+            self._switch_unsub = None
+        switches = self._switches() if self.s["presence_enabled"] else {}
+        if not switches:
+            return
+        person_of = {e: n for n, e in switches.items()}
+
+        async def changed(event) -> None:
+            old, new = event.data.get("old_state"), event.data.get("new_state")
+            if new is None or new.state not in ("on", "off") or old is None or old.state == new.state:
+                return
+            if new.context.id in self._own_contexts:
+                return  # set by Home Heating to show the answer
+            name = person_of[event.data["entity_id"]]
+            on = new.state == "on"
+            if presence_logic.home_switch(self.presence.get("answers", {}).get(name)) == on:
+                return  # the answer already says so
+            await self.async_presence_answer(name, presence_logic.switch_answer(on))
+
+        self._switch_unsub = async_track_state_change_event(self.hass, list(switches.values()), changed)
+
+    async def _async_sync_switches(self) -> None:
+        """Show every person's answer on their 'home tomorrow' switch."""
+        answers = self.presence.get("answers", {})
+        for name, entity_id in self._switches().items():
+            state = self.hass.states.get(entity_id)
+            want = "on" if presence_logic.home_switch(answers.get(name)) else "off"
+            if state is None or state.state == want:
+                continue
+            context = Context()
+            self._own_contexts.append(context.id)
+            try:
+                await self.hass.services.async_call(entity_id.split(".")[0], f"turn_{want}", {"entity_id": entity_id},
+                                                    blocking=True, context=context)
+            except Exception as err:  # noqa: BLE001 - reported by the watchdog
+                self.presence["error"] = f"could not set {entity_id}: {err}"
 
     async def _async_subscribe_answers(self) -> None:
         """Answers on MQTT: <base>/presence/answer {"person", "answer"} or <base>/presence/answer/<person> "no 3"."""

@@ -327,6 +327,12 @@ SECTIONS = [
              "notify.mobile_app_galaxy_s23' (Developer tools → Actions, type mobile_app). After No, buttons for "
              "longer and 'Home today'. Tapping a button needs a connection to Home Assistant (home network, "
              "Tailscale or Home Assistant Cloud)."},
+            {"key": "presence_switches", "requires": "presence_enabled", "type": "text", "default": "",
+             "label": "Home tomorrow switches",
+             "help": "Per person an input_boolean, e.g. 'Rick: input_boolean.tomorrow_home_rick, Anna: "
+             "input_boolean.tomorrow_home_anna' (Settings → Devices & services → Helpers → Toggle). It shows the "
+             "answer (on: home or at work, off: away) and is turned on when the question is asked. Switch it to "
+             "correct a wrong answer: on = yes, off = no (1 day)."},
             {"key": "presence_time", "requires": "presence_enabled", "type": "time", "default": "20:00", "label": "Ask at"},
             {"key": "presence_question", "requires": "presence_enabled", "type": "text", "label": "Question",
              "default": "{person}, will you be at home tomorrow? Answer yes, work, no, or no and a number of days (no 3)."},

@@ -324,3 +324,41 @@ async def test_yes_after_all_removes_the_away_period(hass: HomeAssistant) -> Non
     await c.async_presence_answer("Anna", "no 2")  # away again: added again, not twice
     await c.async_presence_answer("Anna", "no 2")
     assert cal.periods() == [(day(1), day(3))]
+
+
+async def test_home_tomorrow_switches(hass: HomeAssistant) -> None:
+    """Each person's input_boolean shows their answer, and switching it corrects the answer."""
+    cal = await answer_calendar(hass)
+    for name in ("rick", "anna"):
+        hass.states.async_set(f"input_boolean.tomorrow_home_{name}", "off")
+
+    def turn(call, state):
+        hass.states.async_set(call.data["entity_id"], state, context=call.context)
+
+    hass.services.async_register("input_boolean", "turn_on", lambda call: turn(call, "on"))
+    hass.services.async_register("input_boolean", "turn_off", lambda call: turn(call, "off"))
+    entry = await setup(hass, {OUTSIDE: "5"}, stub_devices=False, smart_enabled=True, away_calendar=CALENDAR,
+                        presence_enabled=True, presence_people="Rick, Anna",
+                        presence_switches="rick: input_boolean.tomorrow_home_rick, Anna: input_boolean.tomorrow_home_anna")
+    c = entry.runtime_data
+    state = lambda n: hass.states.get(f"input_boolean.tomorrow_home_{n}").state
+
+    await c.async_ask_presence()  # no answer counts as home: both switches on
+    await hass.async_block_till_done()
+    assert (state("rick"), state("anna")) == ("on", "on") and c.presence["answers"] == {}
+
+    await c.async_presence_answer("Rick", "no")
+    await c.async_presence_answer("Anna", "no")
+    await hass.async_block_till_done()
+    assert (state("rick"), state("anna")) == ("off", "off") and len(cal.items) == 1
+
+    # Rick answered wrongly: switching his switch on makes it yes, the away period from the answers goes
+    hass.states.async_set("input_boolean.tomorrow_home_rick", "on")
+    await hass.async_block_till_done()
+    assert c.presence["answers"] == {"Rick": 0, "Anna": 1} and cal.items == []
+
+    # and off again: no, one day
+    hass.states.async_set("input_boolean.tomorrow_home_rick", "off")
+    await hass.async_block_till_done()
+    assert c.presence["answers"] == {"Rick": 1, "Anna": 1}
+    assert c._checks({}, 0)["presence"] == ("ok", "")
