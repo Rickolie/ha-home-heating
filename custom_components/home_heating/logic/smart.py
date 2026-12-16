@@ -45,6 +45,7 @@ class SmartInput:
     solar_next_hour: float | None  # W
     events: list[tuple[datetime, datetime, str]]  # calendar events (start, end, title)
     surplus: bool = False  # low return price, the panels are limited: use the surplus (Solar tab)
+    inside: float | None = None  # measured inside temperature
 
 
 @dataclass
@@ -80,6 +81,22 @@ def _warming_up(end: datetime, now: datetime, s: dict) -> bool:
     """Within the change time before the end of a lowered period: back to normal, so the follower
     reaches normal at the end."""
     return now >= end - timedelta(hours=s["change_hours"])
+
+
+def steady(state: list | None, ts: float, change_hours: float) -> bool:
+    """The target has not changed for a while: the last change ended at least change_hours ago, so the house
+    had time to follow it."""
+    if state is None:
+        return True
+    start_value, to, start = state
+    if start_value == to:
+        return True
+    return ts >= start + 2 * change_hours * HOUR
+
+
+def changing(state: list | None, ts: float, change_hours: float) -> bool:
+    """A change of the target is running."""
+    return state is not None and state[0] != state[1] and ts < state[2] + change_hours * HOUR
 
 
 def follow(state: list | None, requested: float, ts: float, change_hours: float) -> tuple[float, list]:
@@ -133,6 +150,8 @@ def decide(inp: SmartInput, s: dict) -> SmartResult:
     if inp.outside is not None and inp.outside >= s["boost_max_outside"]:
         return SmartResult(normal, "normal", f"no boost: {inp.outside:.1f} °C outside, from "
                            f"{s['boost_max_outside']:g} °C no boost")
+    if inp.inside is not None and inp.inside >= boost:
+        return SmartResult(normal, "normal", f"no boost: already {inp.inside:.1f} °C inside")
     if inp.surplus:
         return SmartResult(boost, "boost surplus", "low return price: use the solar surplus")
     if s["boost_price_enabled"] and inp.in_cheap_slot:

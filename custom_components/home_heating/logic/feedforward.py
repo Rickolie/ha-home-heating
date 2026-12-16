@@ -5,18 +5,20 @@ Steps, in this order:
 2. Cooling: when the outside temperature will be above the set value, cool along the cooling table.
 3. Heating curve: the manual lookup table, or the learned history curve for the chosen inside
    temperature (model.py).
+   Then the inside correction: a slow feedback on the measured inside temperature (correction.py).
 4. Simple day schedule: in mild weather heat at a fixed water temperature from the start time,
    at least the minimum time, until the inside temperature is reached; then off for the rest of the day.
+5. Rate limit: the heating curve water temperature changes at most a set number of °C per hour.
 """
 
 from __future__ import annotations
 
 import math
-
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from itertools import pairwise
 
+from . import correction as correction_logic
 from . import model as model_logic
 from .curve import interpolate, table_from_rows
 
@@ -33,6 +35,8 @@ class FeedforwardInput:
     forecast_fetched: float | None = None  # timestamp s
     history_fit: dict | None = None  # straight lines from the history: {"water_target_temp": {...}, "power": .., "cop": ..}
     history_model: dict | None = None  # learned curves per inside temperature (model.py)
+    target_steady: bool = True  # the target inside temperature is not changing (no change or boost running)
+    target_changing: bool = False  # a change of the target inside temperature is running (change time)
 
 
 @dataclass
@@ -41,6 +45,10 @@ class FeedforwardState:
 
     stopped_day: str | None = None  # heating day on which the simple schedule stopped
     cooling: bool = False
+    inside_correction: float = 0.0  # °C water, slow feedback on the inside temperature
+    last_ts: float | None = None  # timestamp of the previous calculation
+    last_water: float | None = None  # water temperature of the previous calculation
+    last_mode: str | None = None
 
 
 @dataclass
@@ -134,6 +142,7 @@ def calculate(inp: FeedforwardInput, s: dict, state: FeedforwardState) -> Feedfo
 
     r = FeedforwardResult(True, outside_temp=inp.outside)
     now = inp.now.timestamp()
+    hours = (now - state.last_ts) / HOUR if state.last_ts is not None else 0.0
 
     # 1. Outside temperature: current or forecast ------------------------------------------
     r.outside_source = s["outside_source"]
@@ -176,7 +185,7 @@ def calculate(inp: FeedforwardInput, s: dict, state: FeedforwardState) -> Feedfo
         water = interpolate(cooling_table, x)
         r.mode, r.demand, r.curve_source = "Cooling", "cool", "Cooling table"
         r.water_temp = max(water, s["cooling_min_water"])
-        return _finish(r, inp, s)
+        return _finish(r, inp, s, state, hours)
 
     # 3. Heating curve ----------------------------------------------------------------------------
     hist = (inp.history_fit or {}).get("water_target_temp")
@@ -207,6 +216,9 @@ def calculate(inp: FeedforwardInput, s: dict, state: FeedforwardState) -> Feedfo
     if s.get("curve_offset"):
         water += s["curve_offset"]
         r.details["offset"] = s["curve_offset"]
+    correction_before = state.inside_correction
+    water += _inside_correction(inp, s, state, r, setpoint if r.curve_source.startswith("History") else
+                                (target if target is not None else s["table_inside_temp"]), hours)
     r.mode, r.demand = "Curve", "heat"
     r.water_temp = min(max(water, s["min_water_temp"]), s["max_water_temp"])
 
@@ -214,6 +226,8 @@ def calculate(inp: FeedforwardInput, s: dict, state: FeedforwardState) -> Feedfo
     avg = r.outside_temp_avg_used
     if s["simple_enabled"] and avg is not None and avg >= s["simple_outside_temp"]:
         r.mode = "Simple"
+        state.inside_correction = correction_before  # the fixed water temperature is not corrected
+        r.details.pop("inside_correction", None)
         r.water_temp = s["simple_water_temp"]
         r.heating_day = heating_day(inp.now, s["simple_start_time"])
         heated_h = (inp.now - datetime.fromisoformat(r.heating_day)).total_seconds() / HOUR
@@ -227,7 +241,21 @@ def calculate(inp: FeedforwardInput, s: dict, state: FeedforwardState) -> Feedfo
             r.demand = "off"
         # inside temperature unavailable: keep heating
 
-    return _finish(r, inp, s)
+    return _finish(r, inp, s, state, hours)
+
+
+def _inside_correction(inp: FeedforwardInput, s: dict, state: FeedforwardState, r: FeedforwardResult,
+                       target: float, hours: float) -> float:
+    """The inside correction for the heating curve (°C water), updated for the time since the last run."""
+    if not s.get("inside_correction_enabled"):
+        state.inside_correction = 0.0
+        return 0.0
+    state.inside_correction = correction_logic.inside_correction(
+        state.inside_correction, target, inp.inside, hours, inp.target_steady,
+        s["inside_correction_gain"], s["inside_correction_max"], s["inside_correction_dead_band"])
+    r.details["inside_correction"] = round(state.inside_correction, 2)
+    r.details["inside_correction_target"] = target
+    return state.inside_correction
 
 
 def _stop_temp(s: dict) -> float:
@@ -238,7 +266,17 @@ def _stop_temp(s: dict) -> float:
     return s["simple_stop_inside_temp"]
 
 
-def _finish(r: FeedforwardResult, inp: FeedforwardInput, s: dict | None = None) -> FeedforwardResult:
+def _finish(r: FeedforwardResult, inp: FeedforwardInput, s: dict | None = None,
+            state: FeedforwardState | None = None, hours: float = 0.0) -> FeedforwardResult:
+    if state is not None and s is not None:
+        # 5. Rate limit, only from one heating curve value to the next (not after a gap or another mode)
+        # not while the target changes: that is already a ramp over the change time, which must not be slowed down
+        if r.mode == "Curve" and state.last_mode == "Curve" and hours < 1 and not inp.target_changing:
+            limited = correction_logic.rate_limit(state.last_water, r.water_temp, hours, s["water_max_change"])
+            if limited != r.water_temp:
+                r.details["water_unlimited"] = round(r.water_temp, 1)
+                r.water_temp = limited
+        state.last_ts, state.last_water, state.last_mode = inp.now.timestamp(), r.water_temp, r.mode
     fit = inp.history_fit or {}
     x = r.outside_temp_used
     m = inp.history_model

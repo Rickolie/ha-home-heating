@@ -177,3 +177,60 @@ def test_smart_target_selects_the_history_curve_and_the_stop_temperature():
     assert run(s, inside=22.0)[0].demand == "off"
     # at the normal temperature the own stop temperature counts (21 °C)
     assert run({**s, "target_inside": 20.0}, inside=21.0)[0].demand == "off"
+
+
+def test_rate_limit_makes_a_forecast_jump_a_ramp():
+    settings = {"inside_correction_enabled": False}
+    first, state = run(settings, outside=10.0)
+    later = NOW + timedelta(minutes=6)
+    jumped, state = run(settings, state, now=later, outside=5.0)  # the table: 5 °C colder is 5.5 °C warmer water
+    assert jumped.water_temp == pytest.approx(first.water_temp + 0.1)  # 1 °C per hour, 6 minutes
+    assert jumped.details["water_unlimited"] == pytest.approx(first.water_temp + 5.5)
+    free, _ = run({**settings, "water_max_change": 0}, FeedforwardState(**state.__dict__), now=later + timedelta(minutes=1),
+                  outside=5.0)
+    assert free.water_temp == pytest.approx(first.water_temp + 5.5)
+
+
+def test_rate_limit_not_after_a_gap_or_from_another_mode():
+    settings = {"inside_correction_enabled": False}
+    first, state = run(settings, outside=10.0)
+    after_gap, _ = run(settings, FeedforwardState(**state.__dict__), now=NOW + timedelta(hours=2), outside=5.0)
+    assert after_gap.water_temp == pytest.approx(first.water_temp + 5.5)
+    state.last_mode = "Simple"
+    from_simple, _ = run(settings, state, now=NOW + timedelta(minutes=1), outside=5.0)
+    assert from_simple.water_temp == pytest.approx(first.water_temp + 5.5)
+
+
+def test_inside_correction_lowers_the_water_when_too_warm():
+    settings = {"water_max_change": 0, "smart_enabled": True, "target_inside": 19.0, "table_inside_temp": 19}
+    base, state = run(settings, inside=22.0)
+    assert base.details["inside_correction"] == 0
+    r = base
+    for minute in range(1, 121):  # two hours, 3 °C too warm: (3 - 0.3 dead band) x 0.25 per hour
+        r, state = run(settings, state, now=NOW + timedelta(minutes=minute), inside=22.0)
+    assert r.details["inside_correction"] == pytest.approx(-2 * 2.7 * 0.25, abs=0.01)
+    assert r.water_temp == pytest.approx(base.water_temp - 1.35, abs=0.06)
+    # while the target changes the correction stays as it is
+    held, state = run(settings, state, now=NOW + timedelta(minutes=180), inside=22.0, target_steady=False)
+    assert held.details["inside_correction"] == r.details["inside_correction"]
+    # at most the set maximum
+    for hour in range(1, 40):
+        r, state = run(settings, state, now=NOW + timedelta(minutes=180 + 15 * hour), inside=22.0)
+    assert r.details["inside_correction"] == -3
+
+
+def test_inside_correction_off_or_simple_schedule():
+    _, state = run()
+    r, state = run({"inside_correction_enabled": False}, state, now=NOW + timedelta(minutes=10), inside=25.0)
+    assert "inside_correction" not in r.details and state.inside_correction == 0
+    s = {"simple_outside_temp": 5}
+    _, state = run(s)
+    r, state = run(s, state, now=NOW + timedelta(minutes=10), inside=25.0)
+    assert r.mode == "Simple" and state.inside_correction == 0
+
+
+def test_no_rate_limit_while_the_target_changes():
+    settings = {"inside_correction_enabled": False}
+    first, state = run(settings, outside=10.0)
+    r, _ = run(settings, state, now=NOW + timedelta(minutes=1), outside=5.0, target_changing=True)
+    assert r.water_temp == pytest.approx(first.water_temp + 5.5)

@@ -457,6 +457,7 @@ class Controller:
         smart = None
         used = None
         s_ff = s
+        target_steady, target_changing = True, False
         if s["smart_enabled"]:
             self._plan_smart(now)
             forecast_ok = bool(self.forecast and self.forecast_fetched
@@ -467,12 +468,14 @@ class Controller:
                     model=(self.history or {}).get("model"),
                     in_cheap_slot=s["boost_price_enabled"] and price_logic.in_plan(self.smart_plan, ts),
                     solar_next_hour=readings["in_solar_next_hour"].value, events=self.events,
-                    surplus=solar.boost,
+                    surplus=solar.boost, inside=inside,
                 ),
                 s,
             )
             used, self.target_state = smart_logic.follow(self.target_state, smart.target, ts, s["change_hours"])
             s_ff = {**s, "target_inside": used}
+            target_steady = smart.strategy == "normal" and smart_logic.steady(self.target_state, ts, s["change_hours"])
+            target_changing = smart_logic.changing(self.target_state, ts, s["change_hours"])
         else:
             self.target_state = None
 
@@ -482,7 +485,8 @@ class Controller:
                 now=now, outside=outside, outside_avg_24h=outside_avg, inside=inside,
                 forecast=self.forecast, forecast_fetched=self.forecast_fetched,
                 history_fit=(self.history or {}).get("fit"),
-                history_model=(self.history or {}).get("model"),
+                history_model=(self.history or {}).get("model"), target_steady=target_steady,
+                target_changing=target_changing,
             ),
             s_ff, self.ff_state,
         )

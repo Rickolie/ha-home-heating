@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from logic.model import build
 from logic.presence import WORK_DAY, all_away, describe, parse, people, summary
-from logic.smart import SmartInput, decide, follow
+from logic.smart import SmartInput, changing, decide, follow, steady
 from settings import defaults
 
 TZ = ZoneInfo("Europe/Amsterdam")
@@ -148,3 +148,18 @@ def test_no_boost_when_warm_outside():
     assert run({"boost_max_outside": 25}, surplus=True, outside=21.0).strategy == "boost surplus"
     # away still lowers
     assert run(outside=21.0, events=[(day(1), day(8), "Away")]).strategy == "away"
+
+
+def test_no_boost_when_already_warm_inside():
+    r = run(in_cheap_slot=True, inside=22.2)
+    assert (r.target, r.strategy) == (20, "normal") and "already 22.2" in r.reason
+    assert run(in_cheap_slot=True, inside=21.5).strategy == "boost cheap"
+
+
+def test_target_steady_after_the_change_has_settled():
+    t0 = NOW.timestamp()
+    assert steady(None, t0, 3) and steady([20, 20, t0], t0, 3)
+    state = [22, 19, t0]  # lowering, 3 h change time
+    assert not steady(state, t0 + 3 * 3600, 3)  # just reached: the house still lags behind
+    assert steady(state, t0 + 6 * 3600, 3)
+    assert changing(state, t0 + 3600, 3) and not changing(state, t0 + 3 * 3600, 3) and not changing(None, t0, 3)

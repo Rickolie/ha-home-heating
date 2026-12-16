@@ -122,6 +122,25 @@ SECTIONS = [
             {"key": "curve_offset", "type": "number", "default": 0, "min": -5, "max": 5, "step": 0.5, "unit": "°C",
              "label": "Water temperature offset",
              "help": "Added to the heating curve (manual or history), not to the simple day schedule or cooling."},
+            {"key": "water_max_change", "type": "number", "default": 1.0, "min": 0, "max": 10, "step": 0.1,
+             "unit": "°C/h", "label": "Change the water temperature at most",
+             "help": "Per hour, for the heating curve: a new forecast becomes a smooth ramp instead of a jump. "
+             "Not while the target inside temperature changes: that is already a ramp over the change time. "
+             "0: no limit."},
+            {"key": "inside_correction_enabled", "type": "bool", "default": True,
+             "label": "Correct on the inside temperature",
+             "help": "A slow feedback on top of the heating curve: when it stays warmer inside than the target, the "
+             "water slowly gets cooler, and the other way round. Only while the target is steady (not while it "
+             "changes or during a boost). Needs the inside temperature."},
+            {"key": "inside_correction_gain", "requires": "inside_correction_enabled", "type": "number",
+             "default": 0.25, "min": 0.05, "max": 2, "step": 0.05, "unit": "°C/h per °C",
+             "label": "Correction speed",
+             "help": "°C water per hour, per °C difference inside. 0.25: 2 °C too warm lowers the water 0.5 °C an hour."},
+            {"key": "inside_correction_max", "requires": "inside_correction_enabled", "type": "number", "default": 3,
+             "min": 0.5, "max": 10, "step": 0.5, "unit": "°C", "label": "Correction at most"},
+            {"key": "inside_correction_dead_band", "requires": "inside_correction_enabled", "type": "number",
+             "default": 0.3, "min": 0, "max": 2, "step": 0.1, "unit": "°C", "label": "No correction within",
+             "help": "Differences up to this much from the target are not corrected."},
             {"key": "min_water_temp", "type": "number", "default": 15, "min": 10, "max": 45, "step": 0.5, "unit": "°C",
              "label": "Min water temperature"},
             {"key": "max_water_temp", "type": "number", "default": 55, "min": 25, "max": 65, "step": 0.5, "unit": "°C",

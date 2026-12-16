@@ -214,6 +214,10 @@ class HomeHeatingPanel extends HTMLElement {
       row("Heating curve", fmt(ff.curve_source)),
       row("Outside used", `${fmt(ff.outside_temp_used, "°C")} (${fmt(ff.outside_source)})`),
       ff.details && ff.details.offset ? row("Water temperature offset", fmt(ff.details.offset, "°C")) : null,
+      ff.details && ff.details.inside_correction !== undefined
+        ? row("Inside correction", `${fmt(ff.details.inside_correction, "°C")} (target ${fmt(ff.details.inside_correction_target, "°C")} inside)`) : null,
+      ff.details && ff.details.water_unlimited !== undefined
+        ? row("Without the rate limit", fmt(ff.details.water_unlimited, "°C")) : null,
       row("Measured outside", fmt(ff.outside_temp, "°C")),
       row("Forecast", ff.forecast_temp === null || ff.forecast_temp === undefined ? "–" : `${fmt(ff.forecast_temp, "°C")} (bias ${fmt(ff.forecast_bias, "°C")})`),
       row("Average for simple schedule", fmt(ff.outside_temp_avg_used, "°C")),
